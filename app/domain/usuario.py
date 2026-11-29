@@ -1,4 +1,4 @@
-"""Dominio de Usuario (HU-01, HU-03, HU-04, HU-07): schemas de entrada y salida, estados, roles y reglas.
+"""Dominio de Usuario (HU-01, HU-03, HU-04, HU-06, HU-07): schemas de entrada y salida, estados, roles y reglas.
 
 Reglas de negocio:
 - RN-01: el correo es único en la plataforma (se valida en el servicio).
@@ -8,6 +8,8 @@ Reglas de negocio:
 - HU-04: el perfil solo cambia teléfono, ciudad y foto; el correo no se puede modificar.
 - HU-07 · RN-04: suspender exige un motivo; solo una cuenta ACTIVE se suspende y solo una
   SUSPENDED se reactiva.
+- HU-06: el rol debe ser uno de los cuatro definidos y solo lo cambia un administrador de
+  la plataforma.
 """
 
 import re
@@ -275,3 +277,34 @@ class EstadoCuentaResponse(BaseModel):
     estado: EstadoCuenta
     motivo: str | None = None
     notificado: bool
+
+
+ID_ADMINISTRADOR_PLATAFORMA = 1
+MENSAJE_SIN_PERMISOS = "No tiene permisos para realizar esta acción"
+
+
+class CambioRol(BaseModel):
+    """Rol nuevo y quién lo asigna (HU-06). `modificado_por` llega en el body mientras las rutas no validen el JWT."""
+
+    rol: Rol
+    modificado_por: int
+
+    model_config = ConfigDict(
+        json_schema_extra={"example": {"rol": "administrador_sede", "modificado_por": 1}}
+    )
+
+    @field_validator("rol", mode="before")
+    @classmethod
+    def validar_rol(cls, valor: object) -> Rol:
+        try:
+            return Rol(valor)
+        except ValueError:
+            permitidos = ", ".join(r.value for r in Rol)
+            raise ValueError(f"El rol no es válido. Use uno de: {permitidos}") from None
+
+
+class RolResponse(BaseModel):
+    usuario_id: int
+    rol_anterior: Rol
+    rol_nuevo: Rol
+    modificado_por: int

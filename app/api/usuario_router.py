@@ -1,4 +1,4 @@
-"""Endpoints de usuarios (HU-01, HU-03, HU-04, HU-07). Solo llaman al servicio y convierten errores en HTTP.
+"""Endpoints de usuarios (HU-01, HU-03, HU-04, HU-06, HU-07). Solo llaman al servicio y convierten errores en HTTP.
 
 La edición del perfil (HU-04) recibe multipart/form-data porque puede incluir la foto.
 """
@@ -13,8 +13,10 @@ from app.domain.errores import ErrorDominio
 from app.domain.imagen import TAMANO_MAXIMO_BYTES, ArchivoImagen
 from app.domain.usuario import (
     MENSAJE_MOTIVO_OBLIGATORIO,
+    MENSAJE_SIN_PERMISOS,
     CambioContrasena,
     CambioEstadoCuenta,
+    CambioRol,
     ContrasenaActualizadaResponse,
     EstadoCuenta,
     EstadoCuentaResponse,
@@ -22,6 +24,7 @@ from app.domain.usuario import (
     PerfilUpdate,
     RecuperacionResponse,
     ReenvioResponse,
+    RolResponse,
     SolicitudReenvio,
     SolicitudRecuperacion,
     UsuarioCreate,
@@ -34,10 +37,12 @@ from app.service.almacenamiento_service import crear_almacenamiento
 from app.service.correo_service import crear_servicio_correo
 from app.service.estado_cuenta_service import EstadoCuentaService
 from app.service.perfil_usuario_service import PerfilUsuarioService
+from app.service import seguridad_service
 from app.service.recuperacion_contrasena_service import (
     MENSAJE_CODIGO_INVALIDO,
     RecuperacionContrasenaService,
 )
+from app.service.rol_usuario_service import RolUsuarioService
 from app.service.usuario_service import UsuarioService
 
 router = APIRouter(prefix="/api/v1")
@@ -69,6 +74,12 @@ servicio_recuperacion = RecuperacionContrasenaService(
 servicio_perfil = PerfilUsuarioService(usuario_repository, crear_almacenamiento())
 
 servicio_estado = EstadoCuentaService(usuario_repository, correo)
+
+servicio_roles = RolUsuarioService(usuario_repository)
+servicio_roles.sembrar_administrador_plataforma(
+    os.getenv("ADMIN_PLATAFORMA_CORREO", "").strip() or "admin@estetikaelora.com",
+    os.getenv("ADMIN_PLATAFORMA_CONTRASENA", "").strip() or seguridad_service.generar_token(),
+)
 
 
 def _error(descripcion: str, mensaje: str, data: dict) -> dict:
@@ -328,3 +339,43 @@ def cambiar_estado_cuenta(usuario_id: int, datos: CambioEstadoCuenta):
         else "Cuenta reactivada correctamente"
     )
     return RespuestaApi(message=mensaje, data=resultado)
+
+
+@router.patch(
+    "/usuarios/{usuario_id}/rol",
+    tags=["Usuarios (HU-06)"],
+    response_model=RespuestaApi[RolResponse],
+    responses={
+        400: _error(
+            "El rol no es uno de los cuatro definidos",
+            "El rol no es válido. Use uno de: usuario, administrador_sede, administrador_empresa, administrador_plataforma",
+            {"rol": "superadmin"},
+        ),
+        403: _error(
+            "Quien hace el cambio no es un administrador de la plataforma activo",
+            MENSAJE_SIN_PERMISOS,
+            {"usuario_id": 140},
+        ),
+        404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 140}),
+        409: _error(
+            "El usuario ya tiene ese rol o el administrador intenta cambiar su propio rol",
+            "El usuario ya tiene el rol administrador_sede",
+            {"usuario_id": 140, "rol": "administrador_sede"},
+        ),
+    },
+    summary="Gestionar los roles y permisos de los usuarios",
+    description=(
+        "Asigna uno de los cuatro roles (usuario, administrador_sede, administrador_empresa, "
+        "administrador_plataforma). Solo un administrador de la plataforma con la cuenta activa "
+        "puede hacerlo; mientras las rutas no validen el token, quien hace el cambio se indica en "
+        "modificado_por. Un administrador no puede cambiar su propio rol. Cada cambio queda en la "
+        "bitácora de auditoría de la cuenta con quién lo hizo y cuándo. Para pruebas existe el "
+        "administrador de la plataforma con usuario_id 1."
+    ),
+)
+def cambiar_rol(usuario_id: int, datos: CambioRol):
+    try:
+        resultado = servicio_roles.cambiar_rol(usuario_id, datos)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Rol actualizado correctamente", data=resultado)
