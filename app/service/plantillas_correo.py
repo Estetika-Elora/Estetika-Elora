@@ -226,3 +226,59 @@ def correo_solicitud_empresa_recibida(
         html=html,
         texto=texto,
     )
+
+
+def correo_cambio_estado_cuenta(destinatario: str, nombre: str, suspendida: bool, motivo: str | None) -> Correo:
+    primer_nombre = nombre.split()[0]
+    if suspendida:
+        asunto = "Tu cuenta en Estetika Elora fue suspendida"
+        aviso = (
+            "Tu cuenta fue suspendida por el administrador de la plataforma. Mientras siga "
+            "suspendida no podrás iniciar sesión, crear reservas ni publicar reseñas."
+        )
+        cierre = "Si crees que se trata de un error, responde a este correo para revisar tu caso."
+    else:
+        asunto = "Tu cuenta en Estetika Elora fue reactivada"
+        aviso = "Tu cuenta fue reactivada. Ya puedes iniciar sesión y reservar servicios de nuevo."
+        cierre = "Gracias por ser parte de Estetika Elora."
+
+    motivo_html = (
+        f'<p style="margin:0 0 16px;"><strong>Motivo:</strong> {escape(motivo)}</p>' if motivo else ""
+    )
+
+    html = f"""\
+<!doctype html>
+<html lang="es">
+<body style="margin:0;padding:0;background:{COLOR_FONDO};font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{COLOR_FONDO};padding:32px 16px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
+        <tr><td style="background:{COLOR_MARCA};padding:24px;text-align:center;color:#ffffff;font-size:24px;font-weight:bold;letter-spacing:1px;">
+          Estetika Elora
+        </td></tr>
+        <tr><td style="padding:32px 32px 8px;color:#333333;font-size:16px;line-height:1.6;">
+          <p style="margin:0 0 16px;font-size:20px;font-weight:bold;color:{COLOR_MARCA_OSCURO};">¡Hola, {escape(primer_nombre)}!</p>
+          <p style="margin:0 0 16px;">{escape(aviso)}</p>
+          {motivo_html}
+        </td></tr>
+        <tr><td style="padding:0 32px 32px;color:#888888;font-size:14px;line-height:1.6;">
+          <p style="margin:0;">{escape(cierre)}</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>"""
+
+    texto = f"¡Hola, {primer_nombre}!\n\n{aviso}\n\n"
+    if motivo:
+        texto += f"Motivo: {motivo}\n\n"
+    texto += cierre
+
+    return Correo(
+        destinatario=destinatario,
+        nombre_destinatario=nombre,
+        asunto=asunto,
+        html=html,
+        texto=texto,
+    )

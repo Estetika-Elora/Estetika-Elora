@@ -1,10 +1,13 @@
-"""Dominio de Usuario (HU-01, HU-03): schemas de entrada y salida, estados, roles y reglas.
+"""Dominio de Usuario (HU-01, HU-03, HU-04, HU-07): schemas de entrada y salida, estados, roles y reglas.
 
 Reglas de negocio:
 - RN-01: el correo es único en la plataforma (se valida en el servicio).
 - RN-02: la contraseña tiene mínimo 8 caracteres, una mayúscula y un número.
 - HU-03: el código de recuperación tiene 6 dígitos, vence a los 15 minutos, sirve una sola
   vez y se invalida tras 5 intentos fallidos.
+- HU-04: el perfil solo cambia teléfono, ciudad y foto; el correo no se puede modificar.
+- HU-07 · RN-04: suspender exige un motivo; solo una cuenta ACTIVE se suspende y solo una
+  SUSPENDED se reactiva.
 """
 
 import re
@@ -191,3 +194,84 @@ class RecuperacionResponse(BaseModel):
 class ContrasenaActualizadaResponse(BaseModel):
     correo: str
     fecha_cambio: datetime
+
+
+class PerfilUpdate(BaseModel):
+    """Datos del perfil que el usuario puede cambiar (HU-04). La foto llega aparte, como archivo.
+
+    `correo` no se modifica: solo se recibe para compararlo con el actual y rechazar el cambio.
+    """
+
+    telefono: str | None = None
+    ciudad: str | None = None
+    correo: str | None = None
+
+    @field_validator("telefono")
+    @classmethod
+    def validar_telefono(cls, valor: str | None) -> str | None:
+        return None if valor is None else validar_telefono(valor)
+
+    @field_validator("ciudad")
+    @classmethod
+    def validar_ciudad(cls, valor: str | None) -> str | None:
+        return None if valor is None else limpiar_texto(valor, "ciudad", 2, 60)
+
+    @field_validator("correo")
+    @classmethod
+    def validar_correo(cls, valor: str | None) -> str | None:
+        return None if valor is None or not valor.strip() else normalizar_correo(valor)
+
+
+class PerfilResponse(BaseModel):
+    usuario_id: int
+    nombre: str
+    telefono: str
+    ciudad: str | None = None
+    foto_url: str | None = None
+
+
+class AccionEstadoCuenta(str, Enum):
+    SUSPENDER = "suspender"
+    REACTIVAR = "reactivar"
+
+
+MENSAJE_MOTIVO_OBLIGATORIO = "El motivo es obligatorio para suspender una cuenta"
+
+
+class CambioEstadoCuenta(BaseModel):
+    """Acción del administrador de la plataforma sobre una cuenta (HU-07)."""
+
+    accion: AccionEstadoCuenta
+    motivo: str | None = None
+
+    model_config = ConfigDict(
+        json_schema_extra={"example": {"accion": "suspender", "motivo": "Reservas falsas reiteradas"}}
+    )
+
+    @field_validator("motivo")
+    @classmethod
+    def validar_motivo(cls, valor: str | None) -> str | None:
+        if valor is None or not valor.strip():
+            return None
+        return limpiar_texto(valor, "motivo", 5, 300)
+
+
+def motivo_obligatorio(accion: AccionEstadoCuenta, motivo: str | None) -> bool:
+    """RN-04: al suspender una cuenta hay que dejar el motivo."""
+    return accion == AccionEstadoCuenta.SUSPENDER and motivo is None
+
+
+def estado_destino(accion: AccionEstadoCuenta) -> EstadoCuenta:
+    return EstadoCuenta.SUSPENDED if accion == AccionEstadoCuenta.SUSPENDER else EstadoCuenta.ACTIVE
+
+
+def estado_requerido(accion: AccionEstadoCuenta) -> EstadoCuenta:
+    """Estado en el que debe estar la cuenta para aplicar la acción."""
+    return EstadoCuenta.ACTIVE if accion == AccionEstadoCuenta.SUSPENDER else EstadoCuenta.SUSPENDED
+
+
+class EstadoCuentaResponse(BaseModel):
+    usuario_id: int
+    estado: EstadoCuenta
+    motivo: str | None = None
+    notificado: bool
