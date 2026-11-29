@@ -1,4 +1,4 @@
-"""Dominio de Empresa (HU-11, HU-14, HU-16, HU-19 y HU-31).
+"""Dominio de Empresa (HU-11, HU-14, HU-15, HU-16, HU-19 y HU-31).
 
 Define los estados, las reglas de publicación y los contratos de entrada/salida
 que utiliza el módulo de empresas.
@@ -170,3 +170,36 @@ class PoliticaCancelacionResponse(BaseModel):
     empresa_id: int
     horas_minimas_antelacion: int
     vigente_desde: date | None
+
+
+MENSAJE_EMPRESA_NO_DISPONIBLE = "La empresa no existe o no está disponible"
+
+
+class SedePublica(BaseModel):
+    sede_id: int
+    nombre: str
+    ciudad: str
+
+
+class PerfilPublicoEmpresaResponse(BaseModel):
+    """Perfil que ve cualquier visitante de una empresa aprobada (HU-15)."""
+
+    empresa_id: int
+    razon_social: str
+    descripcion: str | None = None
+    logo_url: str | None = None
+    calificacion_promedio: float | None = None
+    sedes: list[SedePublica]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "empresa_id": 18,
+                "razon_social": "Spa Bella Piel S.A.S.",
+                "descripcion": "Centro de estética facial y corporal",
+                "logo_url": "https://res.cloudinary.com/estetika/empresas/18/logo.png",
+                "calificacion_promedio": 4.6,
+                "sedes": [{"sede_id": 41, "nombre": "Sede Cabecera", "ciudad": "Bucaramanga"}],
+            }
+        }
+    )

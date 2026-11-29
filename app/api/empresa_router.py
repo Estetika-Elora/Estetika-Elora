@@ -1,4 +1,6 @@
-"""Endpoints de empresas (HU-11, HU-14 y HU-19). La lógica de negocio vive en EmpresaService.
+"""Endpoints de empresas (HU-11, HU-14, HU-15 y HU-19). La lógica de negocio vive en EmpresaService.
+
+El perfil público (HU-15) usa el servicio de sedes, que reúne las sedes activas y sus reseñas.
 
 La edición de la empresa (HU-14) recibe multipart/form-data porque puede incluir el logo.
 """
@@ -13,11 +15,14 @@ from app.api.respuestas import (
     a_http,
     error_validacion,
 )
+from app.api.sede_router import servicio as sedes
 from app.domain.empresa import (
     EmpresaCreate,
     EmpresaPerfilResponse,
     EmpresaResponse,
+    MENSAJE_EMPRESA_NO_DISPONIBLE,
     EmpresaUpdate,
+    PerfilPublicoEmpresaResponse,
     PoliticaCancelacionResponse,
     PoliticaCancelacionUpdate,
 )
@@ -188,3 +193,39 @@ def configurar_politica_cancelacion(empresa_id: int, datos: PoliticaCancelacionU
         raise a_http(error) from error
 
     return RespuestaApi(message="Política de cancelación guardada", data=politica)
+
+
+@router.get(
+    "/empresas/{empresa_id}/perfil-publico",
+    tags=["Empresas (HU-15)"],
+    response_model=RespuestaApi[PerfilPublicoEmpresaResponse],
+    responses={
+        404: {
+            "model": RespuestaError,
+            "description": "La empresa no existe o no está aprobada (RN-07)",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": MENSAJE_EMPRESA_NO_DISPONIBLE,
+                        "data": {"empresa_id": 20},
+                        "success": False,
+                    }
+                }
+            },
+        },
+        503: RESPUESTAS_ERROR[503],
+    },
+    summary="Consultar el perfil público de una empresa",
+    description=(
+        "Perfil público de una empresa aprobada (RN-07), sin sesión iniciada: razón social, "
+        "descripción, logo, solo sus sedes activas (RN-14) y la calificación promedio de las "
+        "reseñas visibles de esas sedes (API-I16). Si todavía no tiene reseñas, la calificación "
+        "sale en null. Una empresa pendiente, rechazada o inexistente responde 404."
+    ),
+)
+def consultar_perfil_publico(empresa_id: int):
+    try:
+        perfil = sedes.obtener_perfil_publico_empresa(empresa_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Consulta de perfil exitosa", data=perfil)
