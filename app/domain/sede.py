@@ -1,4 +1,10 @@
-"""Dominio de Sede (HU-16, HU-20): schemas de entrada y salida con sus validaciones."""
+"""Dominio de Sede (HU-16, HU-20, HU-29): schemas de entrada y salida con sus validaciones.
+
+HU-29: el detalle público de la sede muestra solo las reseñas visibles (las ocultas por
+moderación no aparecen) y las 5 más recientes; el promedio se calcula con todas las visibles.
+"""
+
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
@@ -114,3 +120,67 @@ class SedeEstadoResponse(BaseModel):
     sede_id: int
     estado: EstadoRegistro
     reservas_futuras: int
+
+
+MAXIMO_RESENAS_DETALLE = 5
+
+
+class ServicioSede(BaseModel):
+    servicio_id: int
+    nombre: str
+    precio: int
+    duracion_min: int
+
+
+class ResenaResumen(BaseModel):
+    calificacion: int
+    comentario: str
+
+
+class SedeDetalleResponse(BaseModel):
+    """Detalle consolidado de una sede activa para quien busca dónde reservar (HU-29)."""
+
+    sede_id: int
+    nombre: str
+    empresa: str
+    direccion: str
+    telefono: str
+    servicios: list[ServicioSede]
+    politica_cancelacion_horas: int
+    calificacion_promedio: float | None = None
+    ultimas_resenas: list[ResenaResumen]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "sede_id": 41,
+                "nombre": "Sede Cabecera",
+                "empresa": "Spa Bella Piel S.A.S.",
+                "direccion": "Carrera 33 # 48-20, Bucaramanga",
+                "telefono": "6076345120",
+                "servicios": [
+                    {"servicio_id": 9, "nombre": "Limpieza facial", "precio": 85000, "duracion_min": 60}
+                ],
+                "politica_cancelacion_horas": 24,
+                "calificacion_promedio": 4.6,
+                "ultimas_resenas": [{"calificacion": 5, "comentario": "Muy buena atencion"}],
+            }
+        }
+    )
+
+
+def direccion_completa(sede: dict) -> str:
+    return f"{sede['direccion']}, {sede['ciudad']}"
+
+
+def resumir_resenas(resenas: list[dict]) -> tuple[float | None, list[ResenaResumen]]:
+    """Promedio de las reseñas visibles y las más recientes, de la última a la primera."""
+    visibles = [r for r in resenas if r.get("visible", True)]
+    if not visibles:
+        return None, []
+    promedio = round(sum(r["calificacion"] for r in visibles) / len(visibles), 1)
+    recientes = sorted(visibles, key=lambda r: r.get("fecha") or datetime.min, reverse=True)
+    return promedio, [
+        ResenaResumen(calificacion=r["calificacion"], comentario=r["comentario"])
+        for r in recientes[:MAXIMO_RESENAS_DETALLE]
+    ]
