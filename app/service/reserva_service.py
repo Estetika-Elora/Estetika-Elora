@@ -164,6 +164,13 @@ class ReservaService:
             resena_habilitada=resena_habilitada(cerrada["estado"]),
         )
 
+    def obtener(self, reserva_id: int) -> dict:
+        """API-I10: la reserva con su estado, para otros módulos (p. ej. las reseñas)."""
+        reserva = self._repositorio.obtener_por_id(reserva_id)
+        if reserva is None:
+            raise RecursoNoEncontrado(MENSAJE_RESERVA_NO_EXISTE, {"reserva_id": reserva_id})
+        return reserva
+
     def contar_futuras(self, sede_id: int) -> int:
         """API-I18: reservas confirmadas de la sede que todavía no han pasado."""
         return self._repositorio.contar_futuras_confirmadas(sede_id, self._reloj())
