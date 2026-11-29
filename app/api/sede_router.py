@@ -1,4 +1,4 @@
-"""Endpoints de sedes (HU-16) y de su estado (HU-20). Solo llaman al servicio y convierten errores en HTTP.
+"""Endpoints de sedes (HU-16), de su estado (HU-20) y de su detalle (HU-29). Solo llaman al servicio y convierten errores en HTTP.
 
 Aquí también se arman los servicios de sedes y de disponibilidad (HU-23) y se conectan
 entre sí, para que guardar el horario de una sede (HU-17) regenere sus horarios.
@@ -12,6 +12,7 @@ from app.api.respuestas import RESPUESTAS_ERROR, RespuestaApi, RespuestaError, a
 from app.domain.errores import ErrorDominio
 from app.domain.sede import (
     SedeCreate,
+    SedeDetalleResponse,
     SedeEstadoResponse,
     SedeEstadoUpdate,
     SedeResponse,
@@ -33,6 +34,7 @@ servicio = SedeService(
     sede_repository,
     EmpresaService(empresa_repository),
     MapasService(os.getenv("NOMINATIM_USER_AGENT", "EstetikaElora/0.1 (proyecto academico)")),
+    ServicioService(servicio_repository),
 )
 disponibilidad = DisponibilidadService(
     servicio, ServicioService(servicio_repository), bloque_horario_repository
@@ -158,3 +160,41 @@ def cambiar_estado_sede(sede_id: int, datos: SedeEstadoUpdate):
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message="Estado de la sede actualizado", data=resultado)
+
+
+@router.get(
+    "/sedes/{sede_id}",
+    tags=["Sedes (HU-29)"],
+    response_model=RespuestaApi[SedeDetalleResponse],
+    responses={
+        404: {
+            "model": RespuestaError,
+            "description": "La sede no existe o está inactiva",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "message": "La sede no existe o no está activa",
+                        "data": {"sede_id": 45},
+                        "success": False,
+                    }
+                }
+            },
+        },
+        503: RESPUESTAS_ERROR[503],
+    },
+    summary="Consultar el detalle de una sede",
+    description=(
+        "Detalle público de una sede activa, sin sesión iniciada: datos de la sede y de su "
+        "empresa (API-I17), servicios activos con precio y duración, horas mínimas de la "
+        "política de cancelación de la empresa (API-I02) y las últimas 5 reseñas visibles con "
+        "la calificación promedio (API-I16); las reseñas ocultas por moderación no aparecen. "
+        "Mientras no exista el módulo de reseñas, ultimas_resenas sale vacío y "
+        "calificacion_promedio en null. Una sede inactiva responde 404."
+    ),
+)
+def consultar_detalle_sede(sede_id: int):
+    try:
+        detalle = servicio.obtener_detalle(sede_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Consulta de sede exitosa", data=detalle)
