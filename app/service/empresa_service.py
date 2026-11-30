@@ -10,6 +10,7 @@ from typing import Protocol
 
 from app.domain.empresa import (
     HORAS_MINIMAS_ANTELACION_DEFECTO,
+    MENSAJE_EMPRESA_NO_DISPONIBLE,
     EmpresaCreate,
     EmpresaPerfilResponse,
     EmpresaResponse,
@@ -157,6 +158,13 @@ class EmpresaService:
             correo_contacto=empresa.get("correo_contacto"),
             logo_url=logo["url"] if logo else None,
         )
+
+    def obtener_publica(self, empresa_id: int) -> dict:
+        """HU-15: una empresa que no existe o no está aprobada no se muestra al público (RN-07)."""
+        empresa = self._repositorio.obtener_por_id(empresa_id)
+        if empresa is None or not puede_publicar(empresa["estado"]):
+            raise RecursoNoEncontrado(MENSAJE_EMPRESA_NO_DISPONIBLE, {"empresa_id": empresa_id})
+        return empresa
 
     def verificar_aprobada(self, empresa_id: int) -> dict:
         """RN-07: lanza 403 si la empresa no está aprobada para publicar."""

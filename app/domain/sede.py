@@ -4,11 +4,12 @@ HU-29: el detalle público de la sede muestra solo las reseñas visibles (las oc
 moderación no aparecen) y las 5 más recientes; el promedio se calcula con todas las visibles.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from app.domain.estados import EstadoRegistro
+from app.domain.resena import calcular_promedio
 from app.domain.validaciones import limpiar_texto
 from app.domain.validaciones import validar_telefono as _validar_telefono
 
@@ -178,8 +179,10 @@ def resumir_resenas(resenas: list[dict]) -> tuple[float | None, list[ResenaResum
     visibles = [r for r in resenas if r.get("visible", True)]
     if not visibles:
         return None, []
-    promedio = round(sum(r["calificacion"] for r in visibles) / len(visibles), 1)
-    recientes = sorted(visibles, key=lambda r: r.get("fecha") or datetime.min, reverse=True)
+    promedio = calcular_promedio(visibles)
+    recientes = sorted(
+        visibles, key=lambda r: r.get("fecha") or datetime.min.replace(tzinfo=timezone.utc), reverse=True
+    )
     return promedio, [
         ResenaResumen(calificacion=r["calificacion"], comentario=r["comentario"])
         for r in recientes[:MAXIMO_RESENAS_DETALLE]

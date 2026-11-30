@@ -24,6 +24,16 @@ class UsuarioRepository:
             self._siguiente_id += 1
             return copy.deepcopy(usuario)
 
+    def sembrar(self, usuario: dict) -> None:
+        """Guarda un usuario con un id fijo (datos de prueba). No hace nada si el id o el correo ya existen."""
+        with self._candado:
+            if any(
+                u["usuario_id"] == usuario["usuario_id"] or u["correo"] == usuario["correo"]
+                for u in self._usuarios
+            ):
+                return
+            self._usuarios.append(copy.deepcopy(usuario))
+
     def obtener_por_id(self, usuario_id: int) -> dict | None:
         for usuario in self._usuarios:
             if usuario["usuario_id"] == usuario_id:

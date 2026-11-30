@@ -9,11 +9,15 @@
   política de cancelación (API-I02) y últimas reseñas visibles (API-I16). Mientras no exista
   el módulo de reseñas, el detalle sale sin reseñas; ese módulo se conecta con
   `registrar_proveedor_resenas`.
+- HU-15 · PRO-15: perfil público de una empresa aprobada con sus sedes activas y la
+  calificación promedio de las reseñas visibles de esas sedes (API-I16).
 """
 
 from typing import Callable
 
+from app.domain.empresa import PerfilPublicoEmpresaResponse, SedePublica
 from app.domain.errores import ConflictoEstado, DatosInvalidos, RecursoNoEncontrado
+from app.domain.resena import calcular_promedio
 from app.domain.estados import EstadoRegistro
 from app.domain.horario import HorarioResponse, HorarioUpdate, apertura_menor_que_cierre
 from app.domain.sede import (
@@ -156,6 +160,25 @@ class SedeService:
             politica_cancelacion_horas=politica.horas_minimas_antelacion,
             calificacion_promedio=promedio,
             ultimas_resenas=ultimas,
+        )
+
+    def obtener_perfil_publico_empresa(self, empresa_id: int) -> PerfilPublicoEmpresaResponse:
+        """HU-15: datos públicos de la empresa, sus sedes activas y su calificación promedio."""
+        empresa = self._empresas.obtener_publica(empresa_id)
+        sedes = [
+            s
+            for s in self._repositorio.listar_por_empresa(empresa_id)
+            if s["estado"] == EstadoRegistro.ACTIVE
+        ]
+        resenas = [r for s in sedes for r in self._resenas_de(s["sede_id"])]
+        logo = empresa.get("logo")
+        return PerfilPublicoEmpresaResponse(
+            empresa_id=empresa_id,
+            razon_social=empresa["razon_social"],
+            descripcion=empresa.get("descripcion"),
+            logo_url=logo["url"] if logo else None,
+            calificacion_promedio=calcular_promedio(resenas),
+            sedes=[SedePublica(sede_id=s["sede_id"], nombre=s["nombre"], ciudad=s["ciudad"]) for s in sedes],
         )
 
     def obtener_horario(self, sede_id: int) -> HorarioResponse:
