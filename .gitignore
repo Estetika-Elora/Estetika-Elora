@@ -27,3 +27,11 @@ Thumbs.db
 
 # Imágenes guardadas en local (modo sin Cloudinary)
 uploads/
+
+# Entornos virtuales de Python
+.venv*/
+venv/
+
+# Archivos temporales de Python
+__pycache__/
+*.pyc
