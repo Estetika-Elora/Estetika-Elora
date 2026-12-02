@@ -9,7 +9,13 @@ from datetime import date
 from enum import Enum
 
 from email_validator import EmailNotValidError, validate_email
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from app.domain.validaciones import limpiar_texto, validar_telefono
 
@@ -20,8 +26,81 @@ HORAS_MINIMAS_ANTELACION_DEFECTO = 24
 
 class EstadoEmpresa(str, Enum):
     PENDING_APPROVAL = "PENDING_APPROVAL"
+    READY_FOR_REVIEW = "READY_FOR_REVIEW"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+
+class DecisionEmpresa(str, Enum):
+    APROBAR = "aprobar"
+    RECHAZAR = "rechazar"
+
+class CambioEstadoEmpresa(BaseModel):
+    """Solicitud para aprobar o rechazar una empresa."""
+
+    decision: DecisionEmpresa
+    observaciones: str | None = None
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "decision": "aprobar",
+                "observaciones": "Documentos completos y vigentes"
+            }
+        }
+    )
+
+    @field_validator("observaciones")
+    @classmethod
+    def validar_observaciones(cls, valor: str | None) -> str | None:
+        if valor is None or not valor.strip():
+            return None
+
+        return limpiar_texto(valor, "observaciones", 5, 500)
+
+    @model_validator(mode="after")
+    def validar_rechazo(self):
+        if (
+            self.decision == DecisionEmpresa.RECHAZAR
+            and self.observaciones is None
+        ):
+            raise ValueError(
+                "Las observaciones son obligatorias para rechazar una empresa"
+            )
+
+        return self
+
+class DocumentoLegalEmpresa(BaseModel):
+    """Información de un documento legal cargado por una empresa."""
+
+    nombre_archivo: str = Field(min_length=1, max_length=255)
+    url: str = Field(min_length=1, max_length=2048)
+    fecha_vencimiento: date | None = None
+
+    @field_validator("nombre_archivo", "url", mode="before")
+    @classmethod
+    def validar_campos_obligatorios(cls, valor):
+        if isinstance(valor, str):
+            valor = valor.strip()
+
+        if not valor:
+            raise ValueError("La información del documento es obligatoria")
+
+        return valor
+
+
+class DocumentosLegalesEmpresa(BaseModel):
+    """Documentos requeridos para aprobar una empresa."""
+
+    rut: DocumentoLegalEmpresa | None = None
+    camara_comercio: DocumentoLegalEmpresa | None = None
+    permiso_sanitario: DocumentoLegalEmpresa | None = None
+
+class CambioEstadoEmpresaResponse(BaseModel):
+    empresa_id: int
+    razon_social: str
+    estado: EstadoEmpresa
+    observaciones: str | None = None
+    rol_asignado: str | None = None
 
 
 def puede_publicar(estado: EstadoEmpresa) -> bool:
