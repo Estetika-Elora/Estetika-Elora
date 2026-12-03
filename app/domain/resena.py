@@ -1,4 +1,5 @@
-"""Dominio de Reseña (MOD-07 · HU-46): calificar y comentar un servicio ya recibido.
+"""Dominio de Reseña (MOD-07): calificar y comentar un servicio ya recibido (HU-46) y consultar
+las reseñas de una sede (HU-50).
 
 Reglas:
 - RN-31: solo se reseña una reserva COMPLETED del propio usuario.
@@ -6,8 +7,14 @@ Reglas:
 - RN-33: solo hay una reseña por reserva.
 - RN-04: una cuenta suspendida no puede publicar reseñas.
 - RN-35: el promedio de la sede se calcula solo con las reseñas visibles.
+- RN-34: una reseña oculta por moderación no se muestra al público.
 - El comentario es opcional y tiene máximo 500 caracteres.
+- HU-50: las reseñas de una sede se ordenan por más recientes o mejor calificadas y se
+  entregan de a 10 por página.
 """
+
+from datetime import date, datetime, timezone
+from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -19,6 +26,9 @@ CALIFICACION_MINIMA = 1
 CALIFICACION_MAXIMA = 5
 COMENTARIO_LONGITUD_MAXIMA = 500
 MENSAJE_RESENA_DUPLICADA = "Ya existe una reseña para esta reserva"
+RESENAS_POR_PAGINA = 10
+MENSAJE_RESENAS_SEDE = "Consulta de reseñas exitosa"
+MENSAJE_SIN_RESENAS = "La sede no tiene reseñas para mostrar en esta página"
 MENSAJE_CALIFICACION = f"La calificación debe ser un número entero entre {CALIFICACION_MINIMA} y {CALIFICACION_MAXIMA}"
 
 
@@ -88,3 +98,65 @@ def calcular_promedio(resenas: list[dict]) -> float | None:
     if not visibles:
         return None
     return round(sum(visibles) / len(visibles), 1)
+
+
+class OrdenResenas(str, Enum):
+    RECIENTES = "recientes"
+    CALIFICACION = "calificacion"
+
+
+class ResenaPublica(BaseModel):
+    resena_id: int
+    calificacion: int
+    comentario: str
+    fecha: date
+    respuesta: str | None = None
+
+
+class ResenasSedeResponse(BaseModel):
+    sede_id: int
+    orden: OrdenResenas
+    pagina: int
+    total: int
+    total_paginas: int
+    resenas: list[ResenaPublica]
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "sede_id": 41,
+                "orden": "recientes",
+                "pagina": 1,
+                "total": 28,
+                "total_paginas": 3,
+                "resenas": [
+                    {
+                        "resena_id": 415,
+                        "calificacion": 5,
+                        "comentario": "Muy buena atencion y el lugar es muy limpio",
+                        "fecha": "2026-11-05",
+                        "respuesta": "Gracias Laura, te esperamos pronto",
+                    }
+                ],
+            }
+        }
+    )
+
+
+def _momento(resena: dict) -> datetime:
+    return resena.get("fecha") or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def ordenar_y_paginar(resenas: list[dict], orden: OrdenResenas, pagina: int) -> tuple[int, list[dict]]:
+    """RN-34 y HU-50: deja las visibles, las ordena y devuelve el total y la página pedida."""
+    visibles = [r for r in resenas if r.get("visible", True)]
+    if orden == OrdenResenas.CALIFICACION:
+        visibles.sort(key=lambda r: (r["calificacion"], _momento(r)), reverse=True)
+    else:
+        visibles.sort(key=_momento, reverse=True)
+    inicio = (pagina - 1) * RESENAS_POR_PAGINA
+    return len(visibles), visibles[inicio : inicio + RESENAS_POR_PAGINA]
+
+
+def total_paginas(total: int) -> int:
+    return (total + RESENAS_POR_PAGINA - 1) // RESENAS_POR_PAGINA
