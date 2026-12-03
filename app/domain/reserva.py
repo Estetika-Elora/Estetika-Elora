@@ -42,6 +42,8 @@ MENSAJE_SIN_HORARIOS = "No hay horarios disponibles para la fecha indicada"
 MENSAJE_HORARIO_NO_DISPONIBLE = "El horario seleccionado ya no está disponible"
 MENSAJE_HISTORIAL = "Consulta de historial exitosa"
 MENSAJE_HISTORIAL_VACIO = "No tiene reservas en el rango de fechas indicado"
+MENSAJE_HISTORIAL_AJENO = "No puede consultar el historial de otro usuario"
+MENSAJE_CUENTA_SUSPENDIDA = "Su cuenta está suspendida, no puede crear reservas"
 MENSAJE_RANGO_INVERTIDO = "La fecha hasta debe ser igual o posterior a la fecha desde"
 NOMBRE_NO_DISPONIBLE = "No disponible"
 MENSAJE_RESERVA_CERRADA = "Reserva cerrada correctamente"
@@ -206,9 +208,8 @@ class DisponibilidadResponse(BaseModel):
 
 
 class ReservaCreate(BaseModel):
-    """Datos para reservar un servicio en una sede en una fecha y hora."""
+    """Datos para reservar un servicio en una sede en una fecha y hora. El usuario sale del token."""
 
-    usuario_id: int
     sede_id: int
     servicio_id: int
     fecha: date
@@ -217,7 +218,6 @@ class ReservaCreate(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "usuario_id": 125,
                 "sede_id": 41,
                 "servicio_id": 9,
                 "fecha": "2026-11-20",
@@ -312,20 +312,19 @@ class CierreResponse(BaseModel):
 class ReservaModificacion(BaseModel):
     """Cancelar o reprogramar una reserva (HU-39).
 
-    `usuario_id` llega en el body mientras las rutas no validen el JWT. Para reprogramar son
-    obligatorias `nueva_fecha` (YYYY-MM-DD) y `nueva_hora` (HH:MM).
+    El usuario sale del token. Para reprogramar son obligatorias `nueva_fecha` (YYYY-MM-DD) y
+    `nueva_hora` (HH:MM).
     """
 
     accion: AccionReserva
-    usuario_id: int
     nueva_fecha: date | None = None
     nueva_hora: str | None = None
 
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
-                {"accion": "cancelar", "usuario_id": 125},
-                {"accion": "reprogramar", "usuario_id": 125, "nueva_fecha": "2026-11-21", "nueva_hora": "10:00"},
+                {"accion": "cancelar"},
+                {"accion": "reprogramar", "nueva_fecha": "2026-11-21", "nueva_hora": "10:00"},
             ]
         }
     )

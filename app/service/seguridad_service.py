@@ -5,7 +5,8 @@
 - Tokens de verificación: aleatorios (256 bits) e imposibles de adivinar. Al usuario se le
   envía el token; en el repositorio solo se guarda su hash SHA-256.
 - Tokens de acceso (HU-02): JWT firmado con HS256 y la SECRET_KEY. Lleva el id del usuario
-  (`sub`), su rol y el vencimiento (`exp`); no se guarda en el servidor.
+  (`sub`), su rol, la fecha de emisión (`iat`) y el vencimiento (`exp`); no se guarda en el
+  servidor. `leer_token_acceso` verifica la firma y el vencimiento en cada petición.
 """
 
 import hashlib
@@ -51,3 +52,13 @@ def crear_token_acceso(usuario_id: int, rol: str, secreto: str, emitido_en: date
         "exp": emitido_en + timedelta(minutes=minutos),
     }
     return jwt.encode(datos, secreto, algorithm=ALGORITMO_JWT)
+
+
+def leer_token_acceso(token: str, secreto: str) -> dict | None:
+    """Verifica la firma y el vencimiento del JWT. Devuelve su contenido o None si no es válido."""
+    try:
+        return jwt.decode(
+            token, secreto, algorithms=[ALGORITMO_JWT], options={"require": ["sub", "iat", "exp"]}
+        )
+    except jwt.PyJWTError:
+        return None

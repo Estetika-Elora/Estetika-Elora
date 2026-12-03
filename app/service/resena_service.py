@@ -1,7 +1,7 @@
 """Servicio de reseñas (HU-46 · PRO-46): calificar y comentar un servicio ya recibido.
 
 Flujo de `registrar`:
-1. La reserva debe existir (API-I10) y la cuenta del usuario también.
+1. La reserva debe existir (API-I10) y la cuenta del usuario del token también.
 2. La reserva debe ser del usuario, su cuenta no puede estar suspendida y la cita debe estar
    COMPLETED (RN-31, RN-04).
 3. Solo se guarda una reseña por reserva (RN-33).
@@ -9,7 +9,8 @@ Flujo de `registrar`:
 
 `responder` (HU-47 · PRO-47):
 1. La reseña debe existir (404).
-2. Debe ser de una sede de la empresa que responde (403) y no tener respuesta (RN-33, 409).
+2. Debe ser de una sede de la empresa del administrador del token (403) y no tener respuesta
+   (RN-33, 409).
 3. Se guarda la respuesta con su fecha; aparece junto a la reseña en HU-50.
 
 `recalcular_calificacion` (HU-49 · PRO-49): promedio con un decimal y total de las reseñas
@@ -20,7 +21,7 @@ lo guardado.
 `listar_publicas` (HU-50 · PRO-50):
 1. La sede debe existir y estar activa; si no, 404.
 2. Solo se muestran las reseñas visibles (RN-34), con la respuesta de la sede si la tiene
-   (HU-47; mientras no exista, sale en null).
+   (HU-47); si no tiene, sale en null.
 3. Se ordenan por más recientes o mejor calificadas y se entregan 10 por página.
 
 Este servicio también es la API-I16 para otros módulos: `listar_de_sede` alimenta el detalle
@@ -44,7 +45,6 @@ from app.domain.resena import (
     RespuestaResponse,
     calcular_promedio,
     ordenar_y_paginar,
-    total_paginas,
     total_visibles,
     verificar_puede_resenar,
     verificar_puede_responder,
@@ -74,10 +74,10 @@ class ResenaService:
         self._sedes = sedes
         self._reloj = reloj
 
-    def registrar(self, datos: ResenaCreate) -> ResenaResponse:
+    def registrar(self, datos: ResenaCreate, usuario_id: int) -> ResenaResponse:
         reserva = self._reservas.obtener(datos.reserva_id)
-        usuario = self._usuarios.obtener_cuenta(datos.usuario_id)
-        verificar_puede_resenar(reserva, usuario, datos.usuario_id)
+        usuario = self._usuarios.obtener_cuenta(usuario_id)
+        verificar_puede_resenar(reserva, usuario, usuario_id)
 
         data = {"reserva_id": datos.reserva_id}
         if self._repositorio.obtener_por_reserva(datos.reserva_id) is not None:
@@ -86,7 +86,7 @@ class ResenaService:
         resena = self._repositorio.crear(
             {
                 "reserva_id": datos.reserva_id,
-                "usuario_id": datos.usuario_id,
+                "usuario_id": usuario_id,
                 "sede_id": reserva["sede_id"],
                 "servicio_id": reserva["servicio_id"],
                 "calificacion": datos.calificacion,
@@ -107,12 +107,12 @@ class ResenaService:
             calificacion_promedio_sede=self.recalcular_calificacion(resena["sede_id"]),
         )
 
-    def responder(self, resena_id: int, datos: RespuestaCreate) -> RespuestaResponse:
+    def responder(self, resena_id: int, datos: RespuestaCreate, empresas_del_usuario: set[int]) -> RespuestaResponse:
         resena = self._repositorio.obtener_por_id(resena_id)
         if resena is None:
             raise RecursoNoEncontrado("La reseña no existe", {"resena_id": resena_id})
         sede = self._sedes.obtener_sede(resena["sede_id"])
-        verificar_puede_responder(resena, sede["empresa_id"], datos.empresa_id)
+        verificar_puede_responder(resena, sede["empresa_id"], empresas_del_usuario)
 
         respondida = self._repositorio.responder(resena_id, datos.respuesta, self._reloj())
         if respondida is None:
@@ -144,10 +144,8 @@ class ResenaService:
         total, resenas = ordenar_y_paginar(self._repositorio.listar_por_sede(sede_id), orden, pagina)
         return ResenasSedeResponse(
             sede_id=sede_id,
-            orden=orden,
             pagina=pagina,
             total=total,
-            total_paginas=total_paginas(total),
             resenas=[
                 ResenaPublica(
                     resena_id=r["resena_id"],

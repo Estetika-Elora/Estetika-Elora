@@ -9,7 +9,8 @@ Reglas de negocio:
 - HU-07 · RN-04: suspender exige un motivo; solo una cuenta ACTIVE se suspende y solo una
   SUSPENDED se reactiva.
 - HU-06: el rol debe ser uno de los cuatro definidos y solo lo cambia un administrador de
-  la plataforma.
+  la plataforma. «administrador_sede» es un valor válido, pero sus funciones quedan fuera de
+  alcance: las cubre el administrador de empresa.
 """
 
 import re
@@ -280,18 +281,16 @@ class EstadoCuentaResponse(BaseModel):
 
 
 ID_ADMINISTRADOR_PLATAFORMA = 1
+ID_ADMINISTRADOR_EMPRESA_SEMILLA = 2
 MENSAJE_SIN_PERMISOS = "No tiene permisos para realizar esta acción"
 
 
 class CambioRol(BaseModel):
-    """Rol nuevo y quién lo asigna (HU-06). `modificado_por` llega en el body mientras las rutas no validen el JWT."""
+    """Rol nuevo (HU-06). Quién lo asigna sale del token del administrador de la plataforma."""
 
     rol: Rol
-    modificado_por: int
 
-    model_config = ConfigDict(
-        json_schema_extra={"example": {"rol": "administrador_sede", "modificado_por": 1}}
-    )
+    model_config = ConfigDict(json_schema_extra={"example": {"rol": "administrador_empresa"}})
 
     @field_validator("rol", mode="before")
     @classmethod
