@@ -18,6 +18,7 @@ from app.api.autenticacion import (
     ERROR_401,
     RESPUESTAS_EMPRESA_PROPIA,
     autorizacion,
+    con_rol,
     error_403,
     solo_administrador_empresa,
     solo_usuario,
@@ -31,7 +32,9 @@ from app.domain.errores import ErrorDominio
 from app.domain.reserva import (
     MENSAJE_CIERRE_ANTICIPADO,
     MENSAJE_CON_HORARIOS,
+    MENSAJE_CUENTA_SUSPENDIDA,
     MENSAJE_HISTORIAL,
+    MENSAJE_HISTORIAL_AJENO,
     MENSAJE_HISTORIAL_VACIO,
     MENSAJE_FALTA_NUEVO_HORARIO,
     MENSAJE_HORARIO_NO_DISPONIBLE,
@@ -51,6 +54,7 @@ from app.domain.reserva import (
     ReservaModificacionResponse,
     ReservaResponse,
 )
+from app.domain.usuario import Rol
 from app.repository.empresa_repository import empresa_repository
 from app.repository.reserva_repository import reserva_repository
 from app.repository.servicio_repository import servicio_repository
@@ -60,6 +64,7 @@ from app.service.reserva_service import ReservaService
 from app.service.servicio_service import ServicioService
 
 router = APIRouter(prefix="/api/v1")
+usuario_que_reserva = con_rol(Rol.USUARIO, mensaje_suspendida=MENSAJE_CUENTA_SUSPENDIDA)
 EJEMPLO_HISTORIAL = HistorialResponse.model_config["json_schema_extra"]["example"]
 
 servicio = ReservaService(
@@ -181,7 +186,7 @@ def consultar_disponibilidad(
         401: ERROR_401,
         403: error_403(
             "La cuenta está suspendida (RN-04, HU-07) o no tiene rol «usuario»",
-            "La cuenta está suspendida. Comuníquese con el administrador",
+            MENSAJE_CUENTA_SUSPENDIDA,
             {"usuario_id": 125},
         ),
         404: _error(
@@ -213,7 +218,7 @@ def consultar_disponibilidad(
         "los pagos están fuera del alcance."
     ),
 )
-def crear_reserva(datos: ReservaCreate, usuario: dict = Depends(solo_usuario)):
+def crear_reserva(datos: ReservaCreate, usuario: dict = Depends(usuario_que_reserva)):
     try:
         resultado = servicio.crear(datos, usuario["usuario_id"])
     except ErrorDominio as error:
@@ -262,7 +267,8 @@ def crear_reserva(datos: ReservaCreate, usuario: dict = Depends(solo_usuario)):
         401: ERROR_401,
         403: error_403(
             "El historial es de otro usuario, la cuenta está suspendida o no tiene rol «usuario»",
-            data={"usuario_id": 126},
+            MENSAJE_HISTORIAL_AJENO,
+            {"usuario_id": 130},
         ),
         404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 130}),
         503: _error(
@@ -290,7 +296,7 @@ def consultar_historial(
     usuario: dict = Depends(solo_usuario),
 ):
     try:
-        autorizacion.verificar_mismo_usuario(usuario, usuario_id)
+        autorizacion.verificar_mismo_usuario(usuario, usuario_id, MENSAJE_HISTORIAL_AJENO)
         resultado = servicio.consultar_historial(usuario_id, desde, hasta)
     except ErrorDominio as error:
         raise a_http(error) from error

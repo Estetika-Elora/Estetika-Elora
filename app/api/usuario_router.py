@@ -307,7 +307,7 @@ def editar_perfil(
     telefono: str | None = Form(None, description="10 dígitos", examples=["3009876543"]),
     ciudad: str | None = Form(None, examples=["Bucaramanga"]),
     correo: str | None = Form(None, description="No modificable: solo se compara con el actual"),
-    foto: UploadFile | None = File(None, description="Opcional: reemplaza la foto actual"),
+    foto: UploadFile = File(None, description="Opcional: reemplaza la foto actual"),
     usuario: dict = Depends(usuario_actual),
 ):
     try:

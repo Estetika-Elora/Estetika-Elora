@@ -192,11 +192,11 @@ def _leer_documento(archivo: UploadFile | None) -> ArchivoDocumento | None:
 )
 def cargar_documentos(
     empresa_id: int,
-    rut: UploadFile | None = File(None, description="RUT de la empresa (PDF, JPG o PNG)"),
-    camara_comercio: UploadFile | None = File(
+    rut: UploadFile = File(None, description="RUT de la empresa (PDF, JPG o PNG)"),
+    camara_comercio: UploadFile = File(
         None, description="Certificado de cámara de comercio (PDF, JPG o PNG)"
     ),
-    permiso_sanitario: UploadFile | None = File(None, description="Permiso sanitario (PDF, JPG o PNG)"),
+    permiso_sanitario: UploadFile = File(None, description="Permiso sanitario (PDF, JPG o PNG)"),
     usuario: dict = Depends(usuario_actual),
 ):
     try:
@@ -325,7 +325,7 @@ def editar_empresa(
     razon_social: str | None = Form(
         None, description="No modificable: solo se compara con la actual"
     ),
-    logo: UploadFile | None = File(None, description="Opcional: reemplaza el logo actual"),
+    logo: UploadFile = File(None, description="Opcional: reemplaza el logo actual"),
     usuario: dict = Depends(solo_administrador_empresa),
 ):
     try:

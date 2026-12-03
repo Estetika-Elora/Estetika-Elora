@@ -16,7 +16,7 @@ from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.respuestas import RespuestaError, a_http
-from app.domain.auth import MENSAJE_TOKEN_REQUERIDO
+from app.domain.auth import MENSAJE_CUENTA_NO_ACTIVA, MENSAJE_TOKEN_REQUERIDO
 from app.domain.errores import ErrorDominio
 from app.domain.usuario import MENSAJE_SIN_PERMISOS, Rol
 from app.repository.empresa_repository import empresa_repository
@@ -44,16 +44,21 @@ autorizacion = AutorizacionService(
 )
 
 
-def usuario_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(esquema_bearer)) -> dict:
+def _usuario_del_token(credenciales: HTTPAuthorizationCredentials | None, mensaje_suspendida: str) -> dict:
     token = credenciales.credentials if credenciales is not None else None
     try:
-        return autorizacion.autenticar(token)
+        return autorizacion.autenticar(token, mensaje_suspendida)
     except ErrorDominio as error:
         raise a_http(error) from error
 
 
-def con_rol(*roles: Rol, mensaje: str = MENSAJE_SIN_PERMISOS):
-    def dependencia(usuario: dict = Depends(usuario_actual)) -> dict:
+def usuario_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(esquema_bearer)) -> dict:
+    return _usuario_del_token(credenciales, MENSAJE_CUENTA_NO_ACTIVA)
+
+
+def con_rol(*roles: Rol, mensaje: str = MENSAJE_SIN_PERMISOS, mensaje_suspendida: str = MENSAJE_CUENTA_NO_ACTIVA):
+    def dependencia(credenciales: HTTPAuthorizationCredentials | None = Depends(esquema_bearer)) -> dict:
+        usuario = _usuario_del_token(credenciales, mensaje_suspendida)
         try:
             autorizacion.verificar_rol(usuario, roles, mensaje)
         except ErrorDominio as error:

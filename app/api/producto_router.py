@@ -32,10 +32,11 @@ almacenamiento = crear_almacenamiento()
 servicio = ProductoService(producto_repository, EmpresaService(empresa_repository), almacenamiento)
 
 
-def _leer_imagenes(archivos: list[UploadFile] | None) -> list[ArchivoImagen]:
+def _leer_imagenes(archivos: list[UploadFile | str] | None) -> list[ArchivoImagen]:
     """Pasa los archivos subidos a objetos del dominio, sin dependencia de FastAPI.
 
-    Lee como máximo 5 MB + 1 byte por archivo: basta para saber si supera el límite.
+    Lee como máximo 5 MB + 1 byte por archivo: basta para saber si supera el límite. Los
+    valores vacíos que envía Swagger cuando no se elige ningún archivo se ignoran.
     """
     return [
         ArchivoImagen(
@@ -44,7 +45,7 @@ def _leer_imagenes(archivos: list[UploadFile] | None) -> list[ArchivoImagen]:
             contenido=archivo.file.read(TAMANO_MAXIMO_BYTES + 1),
         )
         for archivo in archivos or []
-        if archivo.filename  # Swagger puede enviar un campo de archivo vacío
+        if not isinstance(archivo, str) and archivo.filename
     ]
 
 
@@ -139,7 +140,11 @@ def actualizar_producto(
     precio: int | None = Form(None, description="Pesos colombianos, sin decimales"),
     stock: int | None = Form(None),
     # Lista vacía por defecto: con `list[UploadFile] | None` FastAPI 0.111 solo toma un archivo.
-    imagenes: list[UploadFile] = File([], description="Opcional: reemplaza las imágenes"),
+    imagenes: list[UploadFile | str] = File(
+        [],
+        description="Opcional: reemplaza las imágenes",
+        json_schema_extra={"items": {"type": "string", "format": "binary"}},
+    ),
     usuario: dict = Depends(solo_administrador_empresa),
 ):
     try:
