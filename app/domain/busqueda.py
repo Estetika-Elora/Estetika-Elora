@@ -1,10 +1,14 @@
-"""Dominio de la búsqueda de sedes (MOD-03 · SUB-06): base de HU-26 y filtros y orden de HU-27.
+"""Dominio de la búsqueda de sedes (MOD-03 · SUB-06): búsqueda por ciudad, categoría y texto
+(HU-26) y filtros y orden (HU-27).
 
 Reglas:
-- RN-14: solo aparecen sedes activas de empresas aprobadas, con al menos un servicio activo.
-- La ciudad y la categoría se comparan sin distinguir mayúsculas ni tildes.
-- Una sede entra si tiene algún servicio activo de la categoría pedida dentro del rango de
-  precio; su `precio_desde` es el menor precio de esos servicios.
+- RN-14: solo aparecen sedes activas de empresas aprobadas que ofrezcan algún servicio activo.
+- La ciudad, la categoría y el texto se comparan sin distinguir mayúsculas ni tildes.
+- El texto busca en el nombre de la sede, en la razón social de la empresa y en el nombre y
+  la descripción de los servicios. Si coincide con la sede o la empresa cuentan todos sus
+  servicios; si no, solo los servicios donde aparece.
+- Una sede entra si tiene algún servicio activo que cumpla la categoría, el texto y el rango
+  de precio; `precio_desde` y `servicio` son los de el más barato de ellos.
 - Los rangos se validan: precio_min no puede ser mayor que precio_max, los precios no son
   negativos y la calificación mínima va de 1 a 5.
 - `fecha` deja solo las sedes que atienden ese día de la semana; no puede ser una fecha pasada.
@@ -28,8 +32,9 @@ RESULTADOS_POR_PAGINA = 10
 CALIFICACION_MINIMA = 1
 CALIFICACION_MAXIMA = 5
 RADIO_TIERRA_KM = 6371.0
+MENSAJE_BUSQUEDA = "Búsqueda exitosa"
 MENSAJE_RESULTADOS = "Resultados filtrados correctamente"
-MENSAJE_SIN_RESULTADOS = "No se encontraron sedes con los filtros indicados"
+MENSAJE_SIN_RESULTADOS = "No se encontraron resultados para la búsqueda"
 MENSAJE_RANGO_PRECIOS = "El rango de precios no es valido: precio_min no puede ser mayor que precio_max"
 
 
@@ -42,6 +47,7 @@ class OrdenBusqueda(str, Enum):
 class FiltrosBusqueda(BaseModel):
     ciudad: str | None = None
     categoria: str | None = None
+    texto: str | None = None
     precio_min: int | None = None
     precio_max: int | None = None
     calificacion_min: float | None = None
@@ -54,6 +60,8 @@ class FiltrosBusqueda(BaseModel):
 class ResultadoBusqueda(BaseModel):
     sede_id: int
     nombre_sede: str
+    empresa: str
+    servicio: str
     ciudad: str
     direccion: str
     precio_desde: int
@@ -84,6 +92,8 @@ class BusquedaResponse(BaseModel):
                     {
                         "sede_id": 41,
                         "nombre_sede": "Sede Cabecera",
+                        "empresa": "Spa Bella Piel S.A.S.",
+                        "servicio": "Limpieza facial",
                         "ciudad": "Bucaramanga",
                         "direccion": "Carrera 33 # 48-20",
                         "precio_desde": 85000,
@@ -93,6 +103,8 @@ class BusquedaResponse(BaseModel):
                     {
                         "sede_id": 45,
                         "nombre_sede": "Sede Cañaveral",
+                        "empresa": "Estética Renacer",
+                        "servicio": "Limpieza facial profunda",
                         "ciudad": "Floridablanca",
                         "direccion": "Calle 30 # 25-71",
                         "precio_desde": 95000,
@@ -162,17 +174,24 @@ def atiende_el_dia(horario: list[dict], fecha: date) -> bool:
     return any(franja["dia"] == dia for franja in horario)
 
 
-def precio_desde(servicios: list[dict], filtros: FiltrosBusqueda) -> int | None:
-    """Menor precio de los servicios activos de la categoría y el rango pedidos; None si no hay."""
+def _contiene(buscado: str | None, *textos: str) -> bool:
+    return buscado is None or any(buscado in normalizar(t or "") for t in textos)
+
+
+def servicio_mas_barato(sede: dict, servicios: list[dict], filtros: FiltrosBusqueda) -> dict | None:
+    """Servicio activo más barato que cumple categoría, texto y rango de precio; None si no hay."""
     categoria = normalizar(filtros.categoria) if filtros.categoria else None
-    precios = [
-        s["precio"]
+    texto = normalizar(filtros.texto) if filtros.texto and filtros.texto.strip() else None
+    texto_en_sede = texto is not None and _contiene(texto, sede["nombre"], sede.get("empresa", ""))
+    candidatos = [
+        s
         for s in servicios
-        if (categoria is None or categoria in normalizar(s["categoria"]))
+        if _contiene(categoria, s["categoria"])
+        and (texto_en_sede or _contiene(texto, s["nombre"], s.get("descripcion", "")))
         and (filtros.precio_min is None or s["precio"] >= filtros.precio_min)
         and (filtros.precio_max is None or s["precio"] <= filtros.precio_max)
     ]
-    return min(precios) if precios else None
+    return min(candidatos, key=lambda s: (s["precio"], s["servicio_id"])) if candidatos else None
 
 
 def distancia_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -210,3 +229,11 @@ def paginar(resultados: list[ResultadoBusqueda], pagina: int) -> list[ResultadoB
 
 def filtros_aplicados(filtros: FiltrosBusqueda) -> dict:
     return filtros.model_dump(mode="json", exclude_none=True)
+
+
+def usa_filtros_avanzados(filtros: FiltrosBusqueda) -> bool:
+    """True si la búsqueda usa algún filtro u orden de HU-27, además de ciudad, categoría y texto."""
+    return any(
+        valor is not None
+        for valor in (filtros.precio_min, filtros.precio_max, filtros.calificacion_min, filtros.fecha, filtros.orden)
+    )

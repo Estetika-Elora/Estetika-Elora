@@ -6,6 +6,7 @@ cambia esta clase; el servicio sigue usando los mismos métodos.
 
 import copy
 import threading
+from datetime import datetime
 
 
 class ResenaRepository:
@@ -23,6 +24,23 @@ class ResenaRepository:
             self._resenas.append(resena)
             self._siguiente_id += 1
             return copy.deepcopy(resena)
+
+    def obtener_por_id(self, resena_id: int) -> dict | None:
+        for resena in self._resenas:
+            if resena["resena_id"] == resena_id:
+                return copy.deepcopy(resena)
+        return None
+
+    def responder(self, resena_id: int, respuesta: str, fecha: datetime) -> dict | None:
+        """Guarda la respuesta solo si la reseña no tiene una (RN-33). Devuelve None si ya la tenía."""
+        with self._candado:
+            for resena in self._resenas:
+                if resena["resena_id"] == resena_id:
+                    if resena.get("respuesta"):
+                        return None
+                    resena.update({"respuesta": respuesta, "fecha_respuesta": fecha})
+                    return copy.deepcopy(resena)
+        return None
 
     def obtener_por_reserva(self, reserva_id: int) -> dict | None:
         for resena in self._resenas:

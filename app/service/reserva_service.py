@@ -41,6 +41,7 @@
 from datetime import date, datetime
 from typing import Callable
 
+from app.domain.bloqueo import se_cruzan
 from app.domain.errores import (
     ConflictoEstado,
     RecursoDuplicado,
@@ -74,6 +75,7 @@ from app.domain.reserva import (
     verificar_puede_modificar,
     verificar_puede_reservar,
 )
+from app.domain.horario import a_minutos
 from app.repository.reserva_repository import ReservaRepository
 from app.service.disponibilidad_service import DisponibilidadService
 from app.service.empresa_service import EmpresaService
@@ -272,9 +274,24 @@ class ReservaService:
         """API-I18: reservas confirmadas de la sede que todavía no han pasado."""
         return self._repositorio.contar_futuras_confirmadas(sede_id, self._reloj())
 
-    def contar_futuras_servicio(self, servicio_id: int) -> int:
-        """API-I18: reservas confirmadas del servicio que todavía no han pasado (HU-25)."""
-        return self._repositorio.contar_futuras_confirmadas_servicio(servicio_id, self._reloj())
+    def contar_en_rango(self, sede_id: int, fecha: date, inicio: int, fin: int) -> int:
+        """API-I18: reservas confirmadas de la sede que se cruzan con el rango [inicio, fin) en
+        minutos de esa fecha, según la duración de cada servicio (HU-24)."""
+        return sum(
+            1
+            for r in self._repositorio.listar_confirmadas_de_sede(sede_id, fecha)
+            if se_cruzan(
+                inicio,
+                fin,
+                a_minutos(r["hora"]),
+                a_minutos(r["hora"]) + self._servicios.obtener(r["servicio_id"])["duracion_min"],
+            )
+        )
+
+    def contar_futuras_servicio(self, servicio_id: int, sede_id: int | None = None) -> int:
+        """API-I18: reservas confirmadas del servicio que todavía no han pasado, en todas sus sedes
+        o solo en una (HU-22, HU-25)."""
+        return self._repositorio.contar_futuras_confirmadas_servicio(servicio_id, self._reloj(), sede_id)
 
     def _disponibilidad_del_dia(
         self, sede_id: int, servicio_id: int, fecha: date

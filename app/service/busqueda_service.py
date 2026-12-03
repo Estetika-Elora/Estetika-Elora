@@ -1,12 +1,13 @@
-"""Servicio de búsqueda de sedes (MOD-03): base de HU-26 y filtros y orden de HU-27 · PRO-27.
+"""Servicio de búsqueda de sedes (MOD-03): búsqueda de HU-26 · PRO-26 y filtros y orden de
+HU-27 · PRO-27.
 
 Flujo de `buscar`:
 1. Validar la fecha y los rangos de los filtros; un rango inválido responde 400.
 2. Tomar las sedes activas de empresas aprobadas (RN-14) de la ciudad pedida y, si hay
    fecha, que atiendan ese día (API-I17).
-3. Quedarse con las que tienen algún servicio activo de la categoría y el rango de precio
-   (API-I03); un servicio desactivado (HU-25) no cuenta.
-4. Agregar la calificación promedio de las reseñas visibles (API-I16) y aplicar la mínima.
+3. Quedarse con las que tienen algún servicio activo de la categoría, el texto y el rango de
+   precio (API-I03); un servicio desactivado (HU-25) o sin la sede asociada (HU-22) no cuenta.
+4. Agregar la calificación promedio guardada de la sede (HU-49, API-I16) y aplicar la mínima.
 5. Si llega la ubicación del usuario, calcular la distancia con las coordenadas de la sede
    (API-E04); ordenar y paginar.
 """
@@ -25,7 +26,7 @@ from app.domain.busqueda import (
     normalizar,
     ordenar,
     paginar,
-    precio_desde,
+    servicio_mas_barato,
     total_paginas,
     validar_filtros,
 )
@@ -72,8 +73,8 @@ class BusquedaService:
         ]
 
     def _resultado(self, sede: dict, filtros: FiltrosBusqueda) -> ResultadoBusqueda | None:
-        precio = precio_desde(self._servicios.listar_activos_de_sede(sede["sede_id"]), filtros)
-        if precio is None:
+        servicio = servicio_mas_barato(sede, self._servicios.listar_activos_de_sede(sede["sede_id"]), filtros)
+        if servicio is None:
             return None
         calificacion = self._sedes.calificacion_promedio(sede["sede_id"])
         if filtros.calificacion_min is not None and (calificacion is None or calificacion < filtros.calificacion_min):
@@ -84,9 +85,11 @@ class BusquedaService:
         return ResultadoBusqueda(
             sede_id=sede["sede_id"],
             nombre_sede=sede["nombre"],
+            empresa=sede["empresa"],
+            servicio=servicio["nombre"],
             ciudad=sede["ciudad"],
             direccion=sede["direccion"],
-            precio_desde=precio,
+            precio_desde=servicio["precio"],
             calificacion_promedio=calificacion,
             distancia_km=distancia,
         )

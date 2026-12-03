@@ -1,4 +1,5 @@
-"""Endpoint para generar los horarios disponibles de un servicio (HU-23).
+"""Endpoints de la agenda de la sede: generar los horarios disponibles de un servicio (HU-23) y
+bloquear fechas u horas (HU-24).
 
 Solo llama al servicio de disponibilidad y convierte errores en HTTP. Usa la instancia
 armada en el router de sedes, la misma que se dispara al guardar un horario (HU-17).
@@ -8,6 +9,7 @@ from fastapi import APIRouter, status
 
 from app.api.respuestas import RespuestaApi, RespuestaError, a_http
 from app.api.sede_router import disponibilidad
+from app.domain.bloqueo import MENSAJE_RANGO_CON_RESERVAS, BloqueoCreate, BloqueoResponse
 from app.domain.disponibilidad import GeneracionRequest, GeneracionResponse
 from app.domain.errores import ErrorDominio
 
@@ -61,3 +63,44 @@ def generar_horarios(sede_id: int, servicio_id: int, datos: GeneracionRequest):
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message="Horarios generados correctamente", data=resultado)
+
+
+@router.post(
+    "/sedes/{sede_id}/bloqueos",
+    tags=["Agenda de la sede (HU-24)"],
+    status_code=status.HTTP_201_CREATED,
+    response_model=RespuestaApi[BloqueoResponse],
+    responses={
+        400: _error(
+            "Fecha u hora con formato inválido, fecha pasada, hora inicial no menor que la final "
+            "o motivo vacío",
+            "La hora inicial debe ser menor que la hora final",
+            {},
+        ),
+        404: _error("La sede no existe", "La sede no existe", {"sede_id": 99}),
+        409: _error(
+            "El rango se cruza con reservas confirmadas (API-I18); el bloqueo no se guarda",
+            MENSAJE_RANGO_CON_RESERVAS,
+            {"sede_id": 41, "fecha": "2026-11-05", "reservas_en_rango": 2},
+        ),
+        503: _error(
+            "No hay conexión con la base de datos",
+            "El servicio no está disponible en este momento. Intente más tarde",
+            {},
+        ),
+    },
+    summary="Bloquear fechas u horas en la agenda de una sede",
+    description=(
+        "Registra un bloqueo de la sede para una fecha, de la hora inicial a la final, con su "
+        "motivo (festivo, mantenimiento…). Para bloquear el día completo se envía el horario de "
+        "apertura a cierre. No se permite si el rango se cruza con reservas confirmadas "
+        "(API-I18). Al guardarlo se recalculan los horarios disponibles de ese día (RN-13), así "
+        "que los bloques del rango dejan de aparecer como libres en HU-36."
+    ),
+)
+def bloquear_agenda(sede_id: int, datos: BloqueoCreate):
+    try:
+        resultado = disponibilidad.bloquear(sede_id, datos)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Bloqueo registrado correctamente", data=resultado)
