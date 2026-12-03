@@ -1,8 +1,8 @@
-"""Endpoint de búsqueda de sedes (base de HU-26, filtros y orden de HU-27). Solo llama al servicio
+"""Endpoint de búsqueda de sedes (HU-26) con sus filtros y orden (HU-27). Solo llama al servicio
 y convierte errores en HTTP.
 
-Reutiliza la instancia de sedes del router de sedes, que ya tiene conectadas las reseñas
-(API-I16) para la calificación promedio.
+Reutiliza la instancia de sedes del router de sedes, que guarda la calificación promedio de
+cada sede (HU-49, API-I16).
 """
 
 from fastapi import APIRouter, Query
@@ -10,12 +10,14 @@ from fastapi import APIRouter, Query
 from app.api.respuestas import RespuestaApi, RespuestaError, a_http
 from app.api.sede_router import servicio as sedes
 from app.domain.busqueda import (
+    MENSAJE_BUSQUEDA,
     MENSAJE_RANGO_PRECIOS,
     MENSAJE_RESULTADOS,
     MENSAJE_SIN_RESULTADOS,
     BusquedaResponse,
     FiltrosBusqueda,
     OrdenBusqueda,
+    usa_filtros_avanzados,
 )
 from app.domain.errores import ErrorDominio
 from app.repository.servicio_repository import servicio_repository
@@ -60,20 +62,24 @@ servicio = BusquedaService(sedes, ServicioService(servicio_repository))
             "description": "No hay conexión con la base de datos",
         },
     },
-    summary="Filtrar y ordenar los resultados por precio, calificación y distancia",
+    summary="Buscar sedes y servicios; filtrar y ordenar por precio, calificación y distancia",
     description=(
-        "Busca sedes activas de empresas aprobadas (RN-14), sin sesión iniciada. Filtra por "
-        "ciudad, categoría de servicio, rango de precio de sus servicios activos, calificación "
+        "Busca sedes activas de empresas aprobadas que ofrezcan el servicio (RN-14), sin sesión "
+        "iniciada. Filtra por ciudad, categoría de servicio, texto libre (nombre de la sede, "
+        "empresa o servicio, o descripción del servicio), rango de precio de sus servicios activos, calificación "
         "mínima de sus reseñas visibles y fecha (sedes que atienden ese día). Ordena por precio "
         "(precio_desde de menor a mayor), calificación (de mayor a menor) o distancia (de la "
         "más cercana a la más lejana, con lat y lng del usuario y las coordenadas de la sede "
-        "obtenidas del servicio de mapas, API-E04). Si llegan lat y lng, cada resultado trae "
-        "distancia_km. Los resultados se entregan de a 10 por página."
+        "obtenidas del servicio de mapas, API-E04). Cada resultado trae la empresa, el servicio "
+        "más barato que cumple la búsqueda con su precio_desde y la calificación promedio de la "
+        "sede (API-I16); si llegan lat y lng, también distancia_km. Los resultados se entregan "
+        "de a 10 por página; si no hay coincidencias responde 200 con success = false."
     ),
 )
 def buscar_sedes(
     ciudad: str | None = Query(None, examples=["Bucaramanga"]),
     categoria: str | None = Query(None, description="Categoría del servicio", examples=["Facial"]),
+    texto: str | None = Query(None, description="Texto libre opcional", examples=["limpieza"]),
     precio_min: int | None = Query(None, examples=[50000]),
     precio_max: int | None = Query(None, examples=[120000]),
     calificacion_min: float | None = Query(None, description="De 1 a 5", examples=[4]),
@@ -86,6 +92,7 @@ def buscar_sedes(
     filtros = FiltrosBusqueda(
         ciudad=ciudad,
         categoria=categoria,
+        texto=texto,
         precio_min=precio_min,
         precio_max=precio_max,
         calificacion_min=calificacion_min,
@@ -99,4 +106,5 @@ def buscar_sedes(
         raise a_http(error) from error
     if not resultado.resultados:
         return RespuestaApi(message=MENSAJE_SIN_RESULTADOS, data=resultado, success=False)
-    return RespuestaApi(message=MENSAJE_RESULTADOS, data=resultado)
+    mensaje = MENSAJE_RESULTADOS if usa_filtros_avanzados(filtros) or fecha else MENSAJE_BUSQUEDA
+    return RespuestaApi(message=mensaje, data=resultado)

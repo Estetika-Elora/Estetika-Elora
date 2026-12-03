@@ -9,11 +9,24 @@ Pasos de `generar`:
 
 `regenerar_sede` lo dispara HU-17 al guardar el horario (API-I19): regenera los próximos
 30 días de cada servicio activo de la sede, cada uno con su propia duración.
+
+`bloquear` (HU-24 · PRO-24):
+1. La sede debe existir (404) y la fecha no puede ser pasada (400).
+2. Si el rango se cruza con reservas confirmadas de la sede (API-I18), 409 y no se guarda.
+3. Se guarda el bloqueo y se regeneran los horarios de ese día para cada servicio activo de
+   la sede, sin los bloques que caen en el rango (RN-13).
 """
 
 from datetime import date, datetime
 from typing import Callable
 
+from app.domain.bloqueo import (
+    MENSAJE_RANGO_CON_RESERVAS,
+    BloqueoCreate,
+    BloqueoResponse,
+    intervalo,
+    verificar_fecha_bloqueo,
+)
 from app.domain.disponibilidad import (
     GeneracionRequest,
     GeneracionResponse,
@@ -21,8 +34,10 @@ from app.domain.disponibilidad import (
     rango_regeneracion,
     validar_rango,
 )
-from app.domain.errores import PrecondicionNoCumplida
+from app.domain.errores import ConflictoEstado, PrecondicionNoCumplida
+from app.domain.horario import a_minutos
 from app.repository.bloque_horario_repository import BloqueHorarioRepository
+from app.repository.bloqueo_repository import BloqueoRepository
 from app.service.sede_service import SedeService
 from app.service.servicio_service import ServicioService
 
@@ -33,12 +48,15 @@ class DisponibilidadService:
         sede_service: SedeService,
         servicio_service: ServicioService,
         repositorio: BloqueHorarioRepository,
+        bloqueos: BloqueoRepository | None = None,
         reloj: Callable[[], datetime] = datetime.now,
     ) -> None:
         self._sedes = sede_service
         self._servicios = servicio_service
         self._repositorio = repositorio
+        self._bloqueos = bloqueos
         self._reloj = reloj
+        self._contador_reservas: Callable[[int, date, int, int], int] | None = None
 
     def generar(self, sede_id: int, servicio_id: int, datos: GeneracionRequest) -> GeneracionResponse:
         ahora = self._reloj()
@@ -61,6 +79,30 @@ class DisponibilidadService:
         desde, hasta = rango_regeneracion(ahora.date())
         for servicio in self._servicios.listar_activos_de_sede(sede_id):
             self._generar_y_guardar(sede_id, servicio, horario, desde, hasta, ahora)
+
+    def bloquear(self, sede_id: int, datos: BloqueoCreate) -> BloqueoResponse:
+        self._sedes.obtener_sede(sede_id)
+        ahora = self._reloj()
+        verificar_fecha_bloqueo(datos.fecha, ahora.date())
+        inicio, fin = a_minutos(datos.hora_inicio), a_minutos(datos.hora_fin)
+        reservas = 0 if self._contador_reservas is None else self._contador_reservas(sede_id, datos.fecha, inicio, fin)
+        if reservas > 0:
+            raise ConflictoEstado(
+                MENSAJE_RANGO_CON_RESERVAS,
+                {"sede_id": sede_id, "fecha": datos.fecha.isoformat(), "reservas_en_rango": reservas},
+            )
+
+        bloqueo = self._bloqueos.crear({"sede_id": sede_id, **datos.model_dump(), "creado_en": ahora})
+        horario = self._sedes.obtener_horario(sede_id).model_dump(mode="json")["horario"]
+        for servicio in self._servicios.listar_activos_de_sede(sede_id):
+            self._generar_y_guardar(sede_id, servicio, horario, datos.fecha, datos.fecha, ahora)
+        return BloqueoResponse.model_validate(bloqueo)
+
+    def registrar_contador_reservas(self, contador: Callable[[int, date, int, int], int]) -> None:
+        """Recibe la función de Reservas que cuenta las reservas confirmadas de una sede que se
+        cruzan con un rango de una fecha (API-I18). Se conecta en reserva_router, porque
+        Reservas ya depende de este servicio."""
+        self._contador_reservas = contador
 
     def listar_bloques(self, sede_id: int, servicio_id: int, fecha: date) -> dict:
         """API-I03: bloques generados de un servicio en una sede para una fecha.
@@ -93,8 +135,11 @@ class DisponibilidadService:
         return self._repositorio.reemplazar_en_rango(sede_id, servicio_id, desde, hasta, bloques)
 
     def _ocupados(self, sede_id: int, servicio_id: int, desde: date, hasta: date) -> list[tuple[date, int, int]]:
-        """API-I18: intervalos ocupados por reservas confirmadas y bloqueos de agenda.
+        """Intervalos bloqueados en la agenda de la sede (HU-24).
 
-        Las reservas llegan con HU-37 y los bloqueos con HU-24; mientras tanto no hay ninguno.
+        Las reservas confirmadas no se restan aquí: HU-36 las quita al consultar los horarios
+        libres, así un horario cancelado vuelve a quedar libre sin regenerar.
         """
-        return []
+        if self._bloqueos is None:
+            return []
+        return [intervalo(b) for b in self._bloqueos.listar_en_rango(sede_id, desde, hasta)]

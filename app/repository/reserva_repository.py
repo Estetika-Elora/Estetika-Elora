@@ -100,19 +100,30 @@ class ReservaRepository:
         return [copy.deepcopy(r) for r in self._reservas if r["usuario_id"] == usuario_id]
 
     def contar_futuras_confirmadas(self, sede_id: int, ahora: datetime) -> int:
-        return self._contar_futuras(ahora, "sede_id", sede_id)
+        return self._contar_futuras(ahora, sede_id=sede_id)
 
-    def contar_futuras_confirmadas_servicio(self, servicio_id: int, ahora: datetime) -> int:
-        return self._contar_futuras(ahora, "servicio_id", servicio_id)
+    def contar_futuras_confirmadas_servicio(
+        self, servicio_id: int, ahora: datetime, sede_id: int | None = None
+    ) -> int:
+        filtros = {"servicio_id": servicio_id} if sede_id is None else {"servicio_id": servicio_id, "sede_id": sede_id}
+        return self._contar_futuras(ahora, **filtros)
 
-    def _contar_futuras(self, ahora: datetime, campo: str, valor: int) -> int:
+    def _contar_futuras(self, ahora: datetime, **filtros: int) -> int:
         return sum(
             1
             for r in self._reservas
-            if r[campo] == valor
+            if all(r[campo] == valor for campo, valor in filtros.items())
             and r["estado"] == EstadoReserva.CONFIRMED
             and datetime.combine(r["fecha"], time.fromisoformat(r["hora"])) > ahora
         )
+
+    def listar_confirmadas_de_sede(self, sede_id: int, fecha: date) -> list[dict]:
+        """API-I18: reservas confirmadas de la sede en una fecha, de cualquier servicio (HU-24)."""
+        return [
+            copy.deepcopy(r)
+            for r in self._reservas
+            if r["sede_id"] == sede_id and r["fecha"] == fecha and r["estado"] == EstadoReserva.CONFIRMED
+        ]
 
 
 reserva_repository = ReservaRepository()

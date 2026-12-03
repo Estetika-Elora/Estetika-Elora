@@ -11,6 +11,8 @@
   `registrar_proveedor_resenas`.
 - HU-15 · PRO-15: perfil público de una empresa aprobada con sus sedes activas y la
   calificación promedio de las reseñas visibles de esas sedes (API-I16).
+- HU-49 · PRO-49: guarda en la sede la calificación promedio y el total de reseñas visibles
+  que calcula el módulo de reseñas, para la búsqueda y la consulta de calificación.
 """
 
 from typing import Callable
@@ -191,16 +193,24 @@ class SedeService:
         return self._buscar(sede_id)
 
     def listar_publicadas(self) -> list[dict]:
-        """RN-14: sedes activas de empresas aprobadas, las únicas que aparecen en la búsqueda."""
+        """RN-14: sedes activas de empresas aprobadas, las únicas que aparecen en la búsqueda.
+
+        Cada sede trae en `empresa` la razón social de su empresa.
+        """
         return [
-            s
+            {**s, "empresa": self._empresas.obtener(s["empresa_id"])["razon_social"]}
             for s in self._repositorio.listar()
             if s["estado"] == EstadoRegistro.ACTIVE and self._empresas.esta_aprobada(s["empresa_id"])
         ]
 
     def calificacion_promedio(self, sede_id: int) -> float | None:
-        """API-I16: promedio de las reseñas visibles de la sede (RN-35)."""
-        return calcular_promedio(self._resenas_de(sede_id))
+        """HU-49: promedio guardado de las reseñas visibles de la sede (RN-35); None si no tiene."""
+        return self._buscar(sede_id).get("calificacion_promedio")
+
+    def guardar_calificacion(self, sede_id: int, promedio: float | None, total: int) -> None:
+        """HU-49: guarda el promedio y el total que recalcula el módulo de reseñas."""
+        self._buscar(sede_id)
+        self._repositorio.actualizar(sede_id, {"calificacion_promedio": promedio, "total_resenas": total})
 
     def obtener_nombre(self, sede_id: int) -> str:
         """Nombre de la sede para otros módulos (p. ej. la confirmación de una reserva)."""
