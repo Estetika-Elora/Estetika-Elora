@@ -3,10 +3,14 @@ errores en HTTP.
 
 Aquí se conecta el servicio de reseñas con el de sedes (API-I16), para que el detalle de la
 sede (HU-29) y el perfil público de la empresa (HU-15) muestren las reseñas y el promedio.
+
+Consultar las reseñas y la calificación de una sede es público. Reseñar exige el token de una
+cuenta con rol «usuario»; responder, el del administrador de la empresa dueña de la sede.
 """
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
+from app.api.autenticacion import ERROR_401, autorizacion, solo_administrador_empresa, solo_usuario
 from app.api.reserva_router import servicio as reservas
 from app.api.respuestas import RespuestaApi, RespuestaError, a_http
 from app.api.sede_router import servicio as sedes
@@ -22,11 +26,12 @@ from app.domain.resena import (
     MENSAJE_RESENAS_SEDE,
     MENSAJE_SIN_RESENAS,
     CalificacionSedeResponse,
-    OrdenResenas,
+    MENSAJE_ORDEN_INVALIDO,
     ResenaCreate,
     ResenaResponse,
     ResenasSedeResponse,
     RespuestaCreate,
+    leer_orden,
     RespuestaResponse,
 )
 from app.repository.resena_repository import resena_repository
@@ -57,8 +62,10 @@ def _error(descripcion: str, mensaje: str, data: dict) -> dict:
             MENSAJE_CALIFICACION,
             {"calificacion": 6},
         ),
+        401: ERROR_401,
         403: _error(
-            "La reserva no es del usuario (RN-31) o su cuenta está suspendida (RN-04)",
+            "La reserva no es del usuario del token (RN-31), su cuenta está suspendida (RN-04) "
+            "o no tiene rol «usuario»",
             "Solo puede reseñar sus propias reservas",
             {"reserva_id": 1050},
         ),
@@ -80,13 +87,12 @@ def _error(descripcion: str, mensaje: str, data: dict) -> dict:
         "reserva por la API-I10. La calificación es un entero de 1 a 5 (RN-32) y el comentario es "
         "opcional, de máximo 500 caracteres. Solo hay una reseña por reserva (RN-33) y una cuenta "
         "suspendida no puede reseñar (RN-04). Se responde con el promedio de la sede recalculado "
-        "con las reseñas visibles (RN-35). El usuario_id llega en el body mientras las rutas no "
-        "validen el token."
+        "con las reseñas visibles (RN-35). El usuario que reseña es el del token."
     ),
 )
-def registrar_resena(datos: ResenaCreate):
+def registrar_resena(datos: ResenaCreate, usuario: dict = Depends(solo_usuario)):
     try:
-        resena = servicio.registrar(datos)
+        resena = servicio.registrar(datos, usuario["usuario_id"])
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message="Reseña registrada correctamente", data=resena)
@@ -105,8 +111,8 @@ def registrar_resena(datos: ResenaCreate):
         },
         400: _error(
             "El orden no es recientes ni calificacion, o la página es menor que 1",
-            "El campo pagina no es válido",
-            {"pagina": 0},
+            MENSAJE_ORDEN_INVALIDO,
+            {"orden": "precio"},
         ),
         404: _error("La sede no existe o está inactiva", "La sede no existe o no está activa", {"sede_id": 45}),
         503: _error(
@@ -120,17 +126,17 @@ def registrar_resena(datos: ResenaCreate):
         "Lista pública, sin sesión iniciada, de las reseñas visibles de una sede activa con la "
         "respuesta de la sede (RN-34); las ocultas por moderación no aparecen. Se ordenan por "
         "más recientes (orden=recientes) o por mejor calificadas (orden=calificacion) y se "
-        "entregan 10 por página. Mientras no exista la respuesta a reseñas (HU-47), el campo "
-        "respuesta sale en null."
+        "entregan 10 por página. Si la reseña no tiene respuesta (HU-47), el campo respuesta "
+        "sale en null."
     ),
 )
 def consultar_resenas_sede(
     sede_id: int,
-    orden: OrdenResenas = Query(OrdenResenas.RECIENTES, description="recientes o calificacion"),
+    orden: str = Query("recientes", description="recientes o calificacion", examples=["recientes"]),
     pagina: int = Query(1, ge=1, description="Número de página, desde 1", examples=[1]),
 ):
     try:
-        resultado = servicio.listar_publicas(sede_id, orden, pagina)
+        resultado = servicio.listar_publicas(sede_id, leer_orden(orden), pagina)
     except ErrorDominio as error:
         raise a_http(error) from error
     if not resultado.resenas:
@@ -156,10 +162,12 @@ ERROR_SIN_CONEXION = _error(
             "El campo respuesta no puede superar 500 caracteres",
             {"respuesta": None},
         ),
+        401: ERROR_401,
         403: _error(
-            "La reseña es de una sede de otra empresa",
+            "La reseña es de una sede de otra empresa, o la cuenta no es administrador de empresa "
+            "o está suspendida",
             MENSAJE_RESENA_OTRA_EMPRESA,
-            {"resena_id": 415, "empresa_id": 20},
+            {"resena_id": 415},
         ),
         404: _error("La reseña no existe", "La reseña no existe", {"resena_id": 999}),
         409: _error("La reseña ya tiene una respuesta (RN-33)", MENSAJE_RESENA_CON_RESPUESTA, {"resena_id": 415}),
@@ -169,13 +177,15 @@ ERROR_SIN_CONEXION = _error(
     description=(
         "La empresa dueña de la sede publica una respuesta a la reseña, de máximo 500 caracteres. "
         "Cada reseña admite una sola respuesta (RN-33). La respuesta aparece junto a la reseña "
-        "en GET /sedes/{sede_id}/resenas (HU-50). El empresa_id llega en el body mientras las "
-        "rutas no validen el token."
+        "en GET /sedes/{sede_id}/resenas (HU-50). Exige el token del administrador de la "
+        "empresa dueña de la sede."
     ),
 )
-def responder_resena(resena_id: int, datos: RespuestaCreate):
+def responder_resena(
+    resena_id: int, datos: RespuestaCreate, usuario: dict = Depends(solo_administrador_empresa)
+):
     try:
-        resultado = servicio.responder(resena_id, datos)
+        resultado = servicio.responder(resena_id, datos, autorizacion.empresas_del_usuario(usuario))
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message="Respuesta publicada correctamente", data=resultado)

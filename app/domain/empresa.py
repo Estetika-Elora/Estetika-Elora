@@ -37,20 +37,18 @@ class DecisionEmpresa(str, Enum):
 class CambioEstadoEmpresa(BaseModel):
     """Decisión sobre una solicitud de registro (HU-13).
 
-    `administrador_id` llega en el body mientras las rutas no validen el JWT. Las
-    observaciones son obligatorias para rechazar.
+    Quien decide sale del token del administrador de la plataforma. Las observaciones son
+    obligatorias para rechazar.
     """
 
     decision: DecisionEmpresa
     observaciones: str | None = None
-    administrador_id: int
 
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
                 "decision": "aprobar",
                 "observaciones": "Documentos completos y vigentes",
-                "administrador_id": 1,
             }
         }
     )

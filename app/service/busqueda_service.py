@@ -2,7 +2,8 @@
 HU-27 · PRO-27.
 
 Flujo de `buscar`:
-1. Validar la fecha y los rangos de los filtros; un rango inválido responde 400.
+1. Validar que llegue la ciudad (HU-26), la fecha y los rangos de los filtros; si falta la
+   ciudad o un rango es inválido responde 400.
 2. Tomar las sedes activas de empresas aprobadas (RN-14) de la ciudad pedida y, si hay
    fecha, que atiendan ese día (API-I17).
 3. Quedarse con las que tienen algún servicio activo de la categoría, el texto y el rango de

@@ -14,7 +14,7 @@ Reglas:
 - RN-34: una reseña oculta por moderación no se muestra al público.
 - El comentario es opcional y tiene máximo 500 caracteres.
 - HU-50: las reseñas de una sede se ordenan por más recientes o mejor calificadas y se
-  entregan de a 10 por página.
+  entregan de a 10 por página. Otro orden se rechaza indicando los valores permitidos.
 """
 
 from datetime import date, datetime, timezone
@@ -22,7 +22,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.domain.errores import OperacionNoPermitida, PrecondicionNoCumplida, RecursoDuplicado
+from app.domain.errores import DatosInvalidos, OperacionNoPermitida, PrecondicionNoCumplida, RecursoDuplicado
 from app.domain.reserva import EstadoReserva
 from app.domain.usuario import EstadoCuenta
 from app.domain.validaciones import limpiar_texto
@@ -34,6 +34,7 @@ MENSAJE_RESENA_DUPLICADA = "Ya existe una reseña para esta reserva"
 RESENAS_POR_PAGINA = 10
 MENSAJE_RESENAS_SEDE = "Consulta de reseñas exitosa"
 MENSAJE_SIN_RESENAS = "La sede no tiene reseñas para mostrar en esta página"
+MENSAJE_ORDEN_INVALIDO = "El parámetro orden no es válido. Use recientes o calificacion"
 MENSAJE_RESENA_CON_RESPUESTA = "Esta reseña ya tiene una respuesta"
 MENSAJE_RESENA_OTRA_EMPRESA = "Solo puede responder reseñas de las sedes de su empresa"
 MENSAJE_CALIFICACION_SEDE = "Consulta de calificación exitosa"
@@ -42,10 +43,9 @@ MENSAJE_CALIFICACION = f"La calificación debe ser un número entero entre {CALI
 
 
 class ResenaCreate(BaseModel):
-    """Reseña de una reserva. El `usuario_id` llega en el body mientras las rutas no validen el JWT."""
+    """Reseña de una reserva. El usuario sale del token."""
 
     reserva_id: int
-    usuario_id: int
     calificacion: int
     comentario: str | None = Field(default=None, validate_default=True)
 
@@ -53,7 +53,6 @@ class ResenaCreate(BaseModel):
         json_schema_extra={
             "example": {
                 "reserva_id": 1050,
-                "usuario_id": 125,
                 "calificacion": 5,
                 "comentario": "Muy buena atencion y el lugar es muy limpio",
             }
@@ -101,11 +100,11 @@ def verificar_puede_resenar(reserva: dict, usuario: dict, usuario_id: int) -> No
         )
 
 
-def verificar_puede_responder(resena: dict, empresa_de_la_sede: int, empresa_id: int) -> None:
-    """HU-47 y RN-33: la reseña es de una sede de la empresa y todavía no tiene respuesta."""
+def verificar_puede_responder(resena: dict, empresa_de_la_sede: int, empresas_del_usuario: set[int]) -> None:
+    """HU-47 y RN-33: la reseña es de una sede de la empresa que responde y no tiene respuesta."""
     data = {"resena_id": resena["resena_id"]}
-    if empresa_de_la_sede != empresa_id:
-        raise OperacionNoPermitida(MENSAJE_RESENA_OTRA_EMPRESA, {**data, "empresa_id": empresa_id})
+    if empresa_de_la_sede not in empresas_del_usuario:
+        raise OperacionNoPermitida(MENSAJE_RESENA_OTRA_EMPRESA, data)
     if resena.get("respuesta"):
         raise RecursoDuplicado(MENSAJE_RESENA_CON_RESPUESTA, data)
 
@@ -135,22 +134,26 @@ class ResenaPublica(BaseModel):
     respuesta: str | None = None
 
 
+def leer_orden(valor: str) -> OrdenResenas:
+    """HU-50: el orden solo puede ser recientes o calificacion."""
+    try:
+        return OrdenResenas(valor.strip().lower())
+    except ValueError:
+        raise DatosInvalidos(MENSAJE_ORDEN_INVALIDO, {"orden": valor}) from None
+
+
 class ResenasSedeResponse(BaseModel):
     sede_id: int
-    orden: OrdenResenas
     pagina: int
     total: int
-    total_paginas: int
     resenas: list[ResenaPublica]
 
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
                 "sede_id": 41,
-                "orden": "recientes",
                 "pagina": 1,
                 "total": 28,
-                "total_paginas": 3,
                 "resenas": [
                     {
                         "resena_id": 415,
@@ -180,23 +183,18 @@ def ordenar_y_paginar(resenas: list[dict], orden: OrdenResenas, pagina: int) -> 
     return len(visibles), visibles[inicio : inicio + RESENAS_POR_PAGINA]
 
 
-def total_paginas(total: int) -> int:
-    return (total + RESENAS_POR_PAGINA - 1) // RESENAS_POR_PAGINA
 
 
 class RespuestaCreate(BaseModel):
     """Respuesta pública de la empresa a una reseña (HU-47).
 
-    `empresa_id` llega en el body mientras las rutas no validen el JWT: es la empresa que
-    responde y debe ser la dueña de la sede reseñada.
+    La empresa que responde es la del administrador del token y debe ser la dueña de la sede
+    reseñada.
     """
 
-    empresa_id: int
     respuesta: str
 
-    model_config = ConfigDict(
-        json_schema_extra={"example": {"empresa_id": 18, "respuesta": "Gracias Laura, te esperamos pronto"}}
-    )
+    model_config = ConfigDict(json_schema_extra={"example": {"respuesta": "Gracias Laura, te esperamos pronto"}})
 
     @field_validator("respuesta")
     @classmethod

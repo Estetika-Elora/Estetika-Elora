@@ -1,13 +1,23 @@
 """Endpoints de usuarios (HU-01, HU-03, HU-04, HU-06, HU-07). Solo llaman al servicio y convierten errores en HTTP.
 
 La edición del perfil (HU-04) recibe multipart/form-data porque puede incluir la foto.
+El registro, la activación y la recuperación de contraseña son públicos. Editar el perfil exige
+el token del mismo usuario; los roles (HU-06) y el estado de las cuentas (HU-07), el token de un
+administrador de la plataforma.
 """
 
 import os
 
-from fastapi import APIRouter, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from pydantic import ValidationError
 
+from app.api.autenticacion import (
+    ERROR_401,
+    autorizacion,
+    error_403,
+    solo_administrador_plataforma,
+    usuario_actual,
+)
 from app.api.respuestas import RespuestaApi, RespuestaError, a_http, error_validacion
 from app.domain.errores import ErrorDominio
 from app.domain.imagen import TAMANO_MAXIMO_BYTES, ArchivoImagen
@@ -79,6 +89,10 @@ servicio_roles = RolUsuarioService(usuario_repository)
 servicio_roles.sembrar_administrador_plataforma(
     os.getenv("ADMIN_PLATAFORMA_CORREO", "").strip() or "admin@estetikaelora.com",
     os.getenv("ADMIN_PLATAFORMA_CONTRASENA", "").strip() or seguridad_service.generar_token(),
+)
+servicio_roles.sembrar_administrador_empresa(
+    os.getenv("ADMIN_EMPRESA_CORREO", "").strip() or "administracion@eloraspa.com",
+    os.getenv("ADMIN_EMPRESA_CONTRASENA", "").strip() or seguridad_service.generar_token(),
 )
 
 
@@ -267,6 +281,11 @@ def _leer_foto(archivo: UploadFile | None) -> ArchivoImagen | None:
             "El teléfono debe tener 10 dígitos",
             {"telefono": "30098"},
         ),
+        401: ERROR_401,
+        403: error_403(
+            "El token es de otro usuario o la cuenta está suspendida",
+            data={"usuario_id": 126},
+        ),
         404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 130}),
         503: _error(
             "El almacenamiento de imágenes no está disponible (API-E05)",
@@ -279,8 +298,8 @@ def _leer_foto(archivo: UploadFile | None) -> ArchivoImagen | None:
         "Edición parcial del perfil: solo se cambian los datos enviados (teléfono de 10 dígitos, "
         "ciudad y foto). La foto (JPG, PNG o WEBP, máximo 5 MB) se guarda en el almacenamiento "
         "(API-E05) y reemplaza a la anterior. El correo no se puede cambiar desde aquí: si se "
-        "envía uno distinto al actual se responde 400. La validación de que el token sea del "
-        "mismo usuario (403) queda pendiente hasta que las rutas validen el token."
+        "envía uno distinto al actual se responde 400. Exige el token del mismo usuario: con "
+        "el token de otra cuenta responde 403."
     ),
 )
 def editar_perfil(
@@ -289,7 +308,12 @@ def editar_perfil(
     ciudad: str | None = Form(None, examples=["Bucaramanga"]),
     correo: str | None = Form(None, description="No modificable: solo se compara con el actual"),
     foto: UploadFile | None = File(None, description="Opcional: reemplaza la foto actual"),
+    usuario: dict = Depends(usuario_actual),
 ):
+    try:
+        autorizacion.verificar_mismo_usuario(usuario, usuario_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
     try:
         datos = PerfilUpdate(telefono=telefono, ciudad=ciudad, correo=correo)
     except ValidationError as error:
@@ -311,6 +335,8 @@ def editar_perfil(
             MENSAJE_MOTIVO_OBLIGATORIO,
             {"usuario_id": 133},
         ),
+        401: ERROR_401,
+        403: error_403("Quien llama no es un administrador de la plataforma activo"),
         404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 133}),
         409: _error(
             "La cuenta ya está en el estado pedido o aún no ha sido activada",
@@ -322,13 +348,17 @@ def editar_perfil(
     description=(
         "El administrador de la plataforma suspende una cuenta ACTIVE (con motivo obligatorio, "
         "RN-04) o reactiva una SUSPENDED. Una cuenta suspendida no puede iniciar sesión ni crear "
-        "reservas, y al suspenderla se invalidan sus sesiones. El cambio queda en la bitácora de "
+        "reservas ni reseñar (403 en esas rutas). Al suspenderla se invalidan sus sesiones: "
+        "los tokens emitidos antes de la suspensión responden 401 aunque la cuenta se "
+        "reactive, y el titular debe iniciar sesión de nuevo. El cambio queda en la bitácora de "
         "la cuenta y se avisa al titular por correo (API-E03); si el correo falla, el cambio se "
-        "mantiene y se responde notificado = false. La validación de que quien llama sea el "
-        "administrador de la plataforma queda pendiente hasta que las rutas validen el token."
+        "mantiene y se responde notificado = false. Exige el token de un administrador de la "
+        "plataforma."
     ),
 )
-def cambiar_estado_cuenta(usuario_id: int, datos: CambioEstadoCuenta):
+def cambiar_estado_cuenta(
+    usuario_id: int, datos: CambioEstadoCuenta, administrador: dict = Depends(solo_administrador_plataforma)
+):
     try:
         resultado = servicio_estado.cambiar_estado(usuario_id, datos)
     except ErrorDominio as error:
@@ -351,31 +381,33 @@ def cambiar_estado_cuenta(usuario_id: int, datos: CambioEstadoCuenta):
             "El rol no es válido. Use uno de: usuario, administrador_sede, administrador_empresa, administrador_plataforma",
             {"rol": "superadmin"},
         ),
+        401: ERROR_401,
         403: _error(
             "Quien hace el cambio no es un administrador de la plataforma activo",
             MENSAJE_SIN_PERMISOS,
-            {"usuario_id": 140},
+            {"usuario_id": 125, "rol": "usuario"},
         ),
         404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 140}),
         409: _error(
             "El usuario ya tiene ese rol o el administrador intenta cambiar su propio rol",
-            "El usuario ya tiene el rol administrador_sede",
-            {"usuario_id": 140, "rol": "administrador_sede"},
+            "El usuario ya tiene el rol administrador_empresa",
+            {"usuario_id": 140, "rol": "administrador_empresa"},
         ),
     },
     summary="Gestionar los roles y permisos de los usuarios",
     description=(
         "Asigna uno de los cuatro roles (usuario, administrador_sede, administrador_empresa, "
         "administrador_plataforma). Solo un administrador de la plataforma con la cuenta activa "
-        "puede hacerlo; mientras las rutas no validen el token, quien hace el cambio se indica en "
-        "modificado_por. Un administrador no puede cambiar su propio rol. Cada cambio queda en la "
-        "bitácora de auditoría de la cuenta con quién lo hizo y cuándo. Para pruebas existe el "
-        "administrador de la plataforma con usuario_id 1."
+        "puede hacerlo: se identifica con su token y queda como modificado_por. Un administrador "
+        "no puede cambiar su propio rol. Cada cambio queda en la bitácora de auditoría de la "
+        "cuenta con quién lo hizo y cuándo. El rol administrador_sede se puede asignar, pero sus "
+        "funciones quedan fuera de alcance: las cubre el administrador de empresa. Para pruebas "
+        "existe el administrador de la plataforma con usuario_id 1."
     ),
 )
-def cambiar_rol(usuario_id: int, datos: CambioRol):
+def cambiar_rol(usuario_id: int, datos: CambioRol, administrador: dict = Depends(solo_administrador_plataforma)):
     try:
-        resultado = servicio_roles.cambiar_rol(usuario_id, datos)
+        resultado = servicio_roles.cambiar_rol(usuario_id, datos, administrador["usuario_id"])
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message="Rol actualizado correctamente", data=resultado)

@@ -6,6 +6,8 @@
    Si el servicio no existe o no se ofrece en la sede responde 404.
 3. Quitar los horarios con reserva confirmada (RN-21) y los que ya empezaron.
 
+El usuario que reserva, consulta su historial o modifica una reserva es el del token.
+
 `crear` (HU-37 · PRO-37):
 1. Verificar que la cuenta exista y esté activa (API-I04, RN-04); suspendida responde 403.
 2. Verificar que el horario siga libre (API-I03); si no, 409.
@@ -109,8 +111,8 @@ class ReservaService:
     def consultar_disponibilidad(self, sede_id: int, servicio_id: int, fecha: str) -> DisponibilidadResponse:
         return self._disponibilidad_del_dia(sede_id, servicio_id, leer_fecha_consulta(fecha))[0]
 
-    def crear(self, datos: ReservaCreate) -> ReservaResponse:
-        usuario = self._usuarios.obtener_cuenta(datos.usuario_id)
+    def crear(self, datos: ReservaCreate, usuario_id: int) -> ReservaResponse:
+        usuario = self._usuarios.obtener_cuenta(usuario_id)
         verificar_puede_reservar(usuario)
 
         disponibilidad, nombre_servicio = self._disponibilidad_del_dia(datos.sede_id, datos.servicio_id, datos.fecha)
@@ -120,7 +122,7 @@ class ReservaService:
 
         reserva = self._repositorio.crear(
             {
-                "usuario_id": datos.usuario_id,
+                "usuario_id": usuario_id,
                 "sede_id": datos.sede_id,
                 "servicio_id": datos.servicio_id,
                 "fecha": datos.fecha,
@@ -186,13 +188,13 @@ class ReservaService:
             resena_habilitada=resena_habilitada(cerrada["estado"]),
         )
 
-    def modificar(self, reserva_id: int, datos: ReservaModificacion) -> ReservaModificacionResponse:
+    def modificar(self, reserva_id: int, datos: ReservaModificacion, usuario_id: int) -> ReservaModificacionResponse:
         reserva = self.obtener(reserva_id)
         sede = self._sedes.obtener_sede(reserva["sede_id"])
         empresa = self._empresas.obtener(sede["empresa_id"])
         politica = self._empresas.obtener_politica_cancelacion(sede["empresa_id"])
         ahora = self._reloj()
-        verificar_puede_modificar(reserva, datos.usuario_id, datos.accion, politica.horas_minimas_antelacion, ahora)
+        verificar_puede_modificar(reserva, usuario_id, datos.accion, politica.horas_minimas_antelacion, ahora)
 
         if datos.accion == AccionReserva.CANCELAR:
             actualizada = self._repositorio.cancelar(reserva_id, ahora)

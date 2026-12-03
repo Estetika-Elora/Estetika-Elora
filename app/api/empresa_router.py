@@ -6,13 +6,27 @@ El perfil público (HU-15) usa el servicio de sedes, que reúne las sedes activa
 La carga de documentos (HU-12) y la edición de la empresa (HU-14) reciben multipart/form-data
 porque incluyen archivos.
 
-La aprobación o el rechazo (HU-13) recibe el id del administrador en el body mientras las
-rutas no validen el JWT; el servicio comprueba que sea un administrador de la plataforma.
+Permisos: registrar la empresa (HU-11), consultarla por id y su perfil público (HU-15) son
+públicos. Listar todas las empresas y aprobarlas o rechazarlas (HU-13) exige el token de un
+administrador de la plataforma. Cargar documentos (HU-12) exige el token del representante de
+la empresa, con cualquier rol, porque antes de la aprobación su cuenta todavía es «usuario».
+Editar la empresa (HU-14) y su política de cancelación (HU-19) exige el token de su
+administrador de empresa.
 """
 
-from fastapi import APIRouter, File, Form, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from pydantic import ValidationError
 
+from app.api.autenticacion import (
+    ERROR_401,
+    RESPUESTAS_AUTENTICACION,
+    RESPUESTAS_EMPRESA_PROPIA,
+    autorizacion,
+    error_403,
+    solo_administrador_empresa,
+    solo_administrador_plataforma,
+    usuario_actual,
+)
 from app.api.respuestas import (
     RESPUESTAS_ERROR,
     RespuestaApi,
@@ -99,10 +113,14 @@ def crear_empresa(datos: EmpresaCreate):
     "/empresas",
     tags=["Empresas (HU-11)"],
     response_model=RespuestaApi[list[EmpresaResponse]],
-    responses=RESPUESTAS_ERROR,
+    responses=RESPUESTAS_AUTENTICACION,
     summary="Obtener todas las empresas",
+    description=(
+        "Lista todas las empresas con su estado y los datos del representante. Exige el token "
+        "de un administrador de la plataforma."
+    ),
 )
-def listar_empresas():
+def listar_empresas(administrador: dict = Depends(solo_administrador_plataforma)):
     return RespuestaApi(message="Empresas consultadas correctamente", data=servicio.listar())
 
 
@@ -143,6 +161,12 @@ def _leer_documento(archivo: UploadFile | None) -> ArchivoDocumento | None:
             MENSAJE_TAMANO_DOCUMENTO,
             {"empresa_id": 19, "tipo": "camara_comercio"},
         ),
+        401: ERROR_401,
+        403: error_403(
+            "El correo de la cuenta del token no es el del representante de la empresa, o la "
+            "cuenta está suspendida",
+            data={"empresa_id": 19},
+        ),
         404: _error("La empresa no existe", "La empresa no existe", {"empresa_id": 99}),
         409: _error(
             "La empresa ya está aprobada",
@@ -162,7 +186,8 @@ def _leer_documento(archivo: UploadFile | None) -> ArchivoDocumento | None:
         "cumple no se guarda ninguno. Los archivos se suben al almacenamiento en la nube "
         "(API-E05) y reemplazan al documento anterior del mismo tipo. Cuando la empresa tiene "
         "los tres documentos (RN-08) la solicitud queda en READY_FOR_REVIEW; si falta alguno "
-        "sigue en PENDING_APPROVAL."
+        "sigue en PENDING_APPROVAL. Exige el token del representante: la cuenta registrada con "
+        "el correo del representante de la empresa."
     ),
 )
 def cargar_documentos(
@@ -172,7 +197,12 @@ def cargar_documentos(
         None, description="Certificado de cámara de comercio (PDF, JPG o PNG)"
     ),
     permiso_sanitario: UploadFile | None = File(None, description="Permiso sanitario (PDF, JPG o PNG)"),
+    usuario: dict = Depends(usuario_actual),
 ):
+    try:
+        autorizacion.verificar_representante(usuario, empresa_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
     recibidos = {
         TipoDocumento.RUT: _leer_documento(rut),
         TipoDocumento.CAMARA_COMERCIO: _leer_documento(camara_comercio),
@@ -196,10 +226,11 @@ def cargar_documentos(
             "Las observaciones son obligatorias para rechazar una empresa",
             {},
         ),
+        401: ERROR_401,
         403: _error(
             "Quien decide no es un administrador de la plataforma activo",
             MENSAJE_SIN_PERMISOS,
-            {"empresa_id": 19, "administrador_id": 125},
+            {"usuario_id": 125, "rol": "usuario"},
         ),
         404: _error(
             "La empresa no existe o el representante no tiene una cuenta registrada",
@@ -228,13 +259,17 @@ def cargar_documentos(
         "Para aprobar, la empresa debe tener RUT, cámara de comercio y permiso sanitario "
         "(RN-08); al aprobar se asigna el rol administrador_empresa al representante (API-I15) "
         "y la empresa puede publicar (RN-07). Para rechazar las observaciones son "
-        "obligatorias. El resultado se notifica al representante por correo (API-E03). El "
-        "administrador_id llega en el body mientras las rutas no validen el token."
+        "obligatorias. El resultado se notifica al representante por correo (API-E03). Exige "
+        "el token de un administrador de la plataforma. Para aprobar, el representante debe "
+        "tener una cuenta registrada con su correo; si no la tiene responde 404 y la empresa "
+        "sigue READY_FOR_REVIEW."
     ),
 )
-def cambiar_estado_empresa(empresa_id: int, datos: CambioEstadoEmpresa):
+def cambiar_estado_empresa(
+    empresa_id: int, datos: CambioEstadoEmpresa, administrador: dict = Depends(solo_administrador_plataforma)
+):
     try:
-        resultado = servicio.cambiar_estado(empresa_id, datos)
+        resultado = servicio.cambiar_estado(empresa_id, datos, administrador["usuario_id"])
     except ErrorDominio as error:
         raise a_http(error) from error
     aprobada = resultado.estado == EstadoEmpresa.APPROVED
@@ -247,6 +282,7 @@ RESPUESTAS_EDITAR_EMPRESA = {
         "model": RespuestaError,
         "description": "Datos inválidos o intento de cambiar el NIT o la razón social",
     },
+    **RESPUESTAS_EMPRESA_PROPIA,
     404: RESPUESTAS_ERROR[404],
     503: {"model": RespuestaError, "description": "El almacenamiento de imágenes no está disponible"},
 }
@@ -274,8 +310,8 @@ def _leer_logo(archivo: UploadFile | None) -> ArchivoImagen | None:
         "(descripción, teléfono, correo de contacto y logo). El NIT y la razón social no se "
         "pueden modificar (RN-06): si se envían con un valor distinto se responde 400. "
         "El logo (JPG, PNG o WEBP, máximo 5 MB) se guarda en el almacenamiento (API-E05) y "
-        "reemplaza al anterior. La validación de que el usuario administre la empresa (403) "
-        "queda pendiente hasta que las rutas validen el token."
+        "reemplaza al anterior. Exige el token del administrador de la empresa: con el de otra "
+        "empresa responde 403."
     ),
 )
 def editar_empresa(
@@ -290,7 +326,12 @@ def editar_empresa(
         None, description="No modificable: solo se compara con la actual"
     ),
     logo: UploadFile | None = File(None, description="Opcional: reemplaza el logo actual"),
+    usuario: dict = Depends(solo_administrador_empresa),
 ):
+    try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
     try:
         datos = EmpresaUpdate(
             nit=nit,
@@ -312,16 +353,20 @@ def editar_empresa(
     "/empresas/{empresa_id}/politica-cancelacion",
     tags=["Empresas (HU-19)"],
     response_model=RespuestaApi[PoliticaCancelacionResponse],
-    responses=RESPUESTAS_ERROR,
+    responses={**RESPUESTAS_ERROR, **RESPUESTAS_EMPRESA_PROPIA},
     summary="Configurar la política de cancelación de la empresa",
     description=(
         "Define cuántas horas antes de la cita se puede cancelar o reprogramar una reserva "
         "(RN-24). El valor debe estar entre 1 y 72 horas y aplica a todas las sedes de la "
-        "empresa. Solo empresas aprobadas (RN-07). Si no se configura, se aplican 24 horas."
+        "empresa. Solo empresas aprobadas (RN-07). Si no se configura, se aplican 24 horas. "
+        "Exige el token del administrador de la empresa."
     ),
 )
-def configurar_politica_cancelacion(empresa_id: int, datos: PoliticaCancelacionUpdate):
+def configurar_politica_cancelacion(
+    empresa_id: int, datos: PoliticaCancelacionUpdate, usuario: dict = Depends(solo_administrador_empresa)
+):
     try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
         politica = servicio.configurar_politica_cancelacion(empresa_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error

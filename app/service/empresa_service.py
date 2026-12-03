@@ -187,9 +187,11 @@ class EmpresaService:
             raise
         return subidos
 
-    def cambiar_estado(self, empresa_id: int, datos: CambioEstadoEmpresa) -> CambioEstadoEmpresaResponse:
-        """HU-13: aprueba o rechaza una solicitud lista para revisión."""
-        self._verificar_administrador(datos.administrador_id, empresa_id)
+    def cambiar_estado(
+        self, empresa_id: int, datos: CambioEstadoEmpresa, administrador_id: int
+    ) -> CambioEstadoEmpresaResponse:
+        """HU-13: aprueba o rechaza una solicitud lista para revisión. El administrador sale del token."""
+        self._verificar_administrador(administrador_id, empresa_id)
         empresa = self.obtener(empresa_id)
         estado_actual = EstadoEmpresa(empresa["estado"])
         if estado_actual != EstadoEmpresa.READY_FOR_REVIEW:
@@ -207,7 +209,7 @@ class EmpresaService:
                     MENSAJE_DOCUMENTOS_INCOMPLETOS,
                     {"empresa_id": empresa_id, "documentos_faltantes": faltantes},
                 )
-            representante, respaldo_rol = self._asignar_rol_representante(empresa, datos.administrador_id)
+            representante, respaldo_rol = self._asignar_rol_representante(empresa, administrador_id)
 
         nuevo_estado = EstadoEmpresa.APPROVED if aprobar else EstadoEmpresa.REJECTED
         self._repositorio.actualizar_estado_y_observaciones(empresa_id, nuevo_estado, datos.observaciones)
@@ -272,7 +274,8 @@ class EmpresaService:
         respaldo = {"rol": representante["rol"], "historial_rol": representante.get("historial_rol", [])}
         self._servicio_roles.cambiar_rol(
             representante["usuario_id"],
-            CambioRol(rol=Rol.ADMINISTRADOR_EMPRESA, modificado_por=administrador_id),
+            CambioRol(rol=Rol.ADMINISTRADOR_EMPRESA),
+            administrador_id,
         )
         return representante, respaldo
 

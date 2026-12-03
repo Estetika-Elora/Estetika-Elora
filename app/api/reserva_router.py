@@ -6,10 +6,22 @@ Solo llaman al servicio de reservas y convierten errores en HTTP. Reutilizan las
 de sedes y disponibilidad del router de sedes (HU-16, HU-23) y la de usuarios (HU-01).
 El historial (/usuarios/{usuario_id}/historial) vive aquí porque usuario_router no puede
 importar este módulo sin crear una importación circular.
+
+Los horarios libres (HU-36) son públicos. Reservar, consultar el historial y cancelar o
+reprogramar exigen el token de una cuenta con rol «usuario», y solo sobre sus propios datos.
+Cerrar la reserva (HU-40) exige el token del administrador de la empresa dueña de la sede.
 """
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
+from app.api.autenticacion import (
+    ERROR_401,
+    RESPUESTAS_EMPRESA_PROPIA,
+    autorizacion,
+    error_403,
+    solo_administrador_empresa,
+    solo_usuario,
+)
 from app.api.respuestas import RespuestaApi, RespuestaError, a_http
 from app.api.sede_router import disponibilidad
 from app.api.sede_router import servicio as sedes
@@ -166,9 +178,10 @@ def consultar_disponibilidad(
             "Formato de fecha no válido. Debe ser YYYY-MM-DD",
             {"fecha": "05-11-2026"},
         ),
-        403: _error(
-            "La cuenta está suspendida (RN-04) o pendiente de activación",
-            "Su cuenta está suspendida, no puede crear reservas",
+        401: ERROR_401,
+        403: error_403(
+            "La cuenta está suspendida (RN-04, HU-07) o no tiene rol «usuario»",
+            "La cuenta está suspendida. Comuníquese con el administrador",
             {"usuario_id": 125},
         ),
         404: _error(
@@ -191,7 +204,8 @@ def consultar_disponibilidad(
     },
     summary="Reservar un servicio en una sede con fecha y hora específicas",
     description=(
-        "Crea la reserva en estado CONFIRMED si la cuenta del usuario está activa (RN-04) y el "
+        "Crea la reserva a nombre del usuario del token, en estado CONFIRMED, si su cuenta está "
+        "activa (RN-04) y el "
         "horario sigue entre los libres de HU-36 (API-I03). No puede haber dos reservas "
         "confirmadas para el mismo horario, sede y servicio (RN-21). Al confirmarse se envía "
         "un correo al usuario (API-E03); si el correo falla la reserva se conserva y "
@@ -199,9 +213,9 @@ def consultar_disponibilidad(
         "los pagos están fuera del alcance."
     ),
 )
-def crear_reserva(datos: ReservaCreate):
+def crear_reserva(datos: ReservaCreate, usuario: dict = Depends(solo_usuario)):
     try:
-        resultado = servicio.crear(datos)
+        resultado = servicio.crear(datos, usuario["usuario_id"])
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message="Reserva creada correctamente", data=resultado)
@@ -245,6 +259,11 @@ def crear_reserva(datos: ReservaCreate):
             MENSAJE_FORMATO_FECHA,
             {"desde": "01-11-2026"},
         ),
+        401: ERROR_401,
+        403: error_403(
+            "El historial es de otro usuario, la cuenta está suspendida o no tiene rol «usuario»",
+            data={"usuario_id": 126},
+        ),
         404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 130}),
         503: _error(
             "No responde Gestión de Reservas o la base de datos",
@@ -256,7 +275,8 @@ def crear_reserva(datos: ReservaCreate):
     description=(
         "Devuelve en una sola lista las reservas del usuario (API-I11), en cualquier estado, "
         "de la más reciente a la más antigua. Se puede filtrar por un rango de fechas con "
-        "`desde` y `hasta` (YYYY-MM-DD, ambos incluidos y opcionales)."
+        "`desde` y `hasta` (YYYY-MM-DD, ambos incluidos y opcionales). Cada usuario solo "
+        "consulta su propio historial: con el token de otra cuenta responde 403."
     ),
 )
 def consultar_historial(
@@ -267,8 +287,10 @@ def consultar_historial(
     hasta: str | None = Query(
         None, description="Fecha final del rango (YYYY-MM-DD)", examples=["2026-11-30"]
     ),
+    usuario: dict = Depends(solo_usuario),
 ):
     try:
+        autorizacion.verificar_mismo_usuario(usuario, usuario_id)
         resultado = servicio.consultar_historial(usuario_id, desde, hasta)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -320,6 +342,7 @@ def consultar_historial(
             "El campo resultado no es válido",
             {"resultado": "CANCELADA"},
         ),
+        **RESPUESTAS_EMPRESA_PROPIA,
         404: _error("La reserva no existe", MENSAJE_RESERVA_NO_EXISTE, {"reserva_id": 9999}),
         409: _error(
             "La reserva ya fue cerrada (no está CONFIRMED)",
@@ -339,14 +362,17 @@ def consultar_historial(
     },
     summary="Registrar la asistencia y cerrar la reserva",
     description=(
-        "La sede registra el resultado de la cita: COMPLETED si el cliente asistió o NO_SHOW "
+        "El administrador de la empresa dueña de la sede registra el resultado de la cita "
+        "(las funciones del administrador de sede quedan fuera de alcance): COMPLETED si el "
+        "cliente asistió o NO_SHOW "
         "si no llegó (inasistencia). Solo se puede cerrar una reserva CONFIRMED cuya fecha y "
         "hora ya llegaron (RN-25). Con COMPLETED se habilita la reseña del servicio (API-I21, "
         "HU-46); con NO_SHOW no."
     ),
 )
-def cerrar_reserva(reserva_id: int, datos: CierreRequest):
+def cerrar_reserva(reserva_id: int, datos: CierreRequest, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_reserva_de_empresa(usuario, reserva_id)
         resultado = servicio.cerrar(reserva_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -363,7 +389,12 @@ def cerrar_reserva(reserva_id: int, datos: CierreRequest):
             MENSAJE_FALTA_NUEVO_HORARIO,
             {},
         ),
-        403: _error("La reserva no es del usuario", MENSAJE_RESERVA_AJENA, {"reserva_id": 1050}),
+        401: ERROR_401,
+        403: _error(
+            "La reserva no es del usuario del token, la cuenta está suspendida o no tiene rol «usuario»",
+            MENSAJE_RESERVA_AJENA,
+            {"reserva_id": 1050},
+        ),
         404: _error("La reserva no existe", MENSAJE_RESERVA_NO_EXISTE, {"reserva_id": 9999}),
         409: _error(
             "La reserva no está CONFIRMED, o el horario nuevo no está libre (RN-21)",
@@ -383,19 +414,18 @@ def cerrar_reserva(reserva_id: int, datos: CierreRequest):
     },
     summary="Cancelar o reprogramar una reserva según la política de la empresa",
     description=(
-        "El usuario cancela o reprograma su propia reserva CONFIRMED. Se consulta la política "
+        "El usuario del token cancela o reprograma su propia reserva CONFIRMED. Se consulta la política "
         "de cancelación de la empresa (API-I02) y solo se permite si faltan al menos sus horas "
         "mínimas para la cita (RN-24); si no, 422 con las horas restantes. Al cancelar la "
         "reserva queda CANCELLED; al reprogramar, el horario nuevo debe estar entre los libres "
         "(API-I03, RN-21). En ambos casos el horario anterior queda libre y se avisa a la "
         "empresa por correo (API-E03); si el correo falla el cambio se conserva y "
-        "correo_enviado = false. El usuario_id llega en el body mientras las rutas no validen "
-        "el token."
+        "correo_enviado = false."
     ),
 )
-def modificar_reserva(reserva_id: int, datos: ReservaModificacion):
+def modificar_reserva(reserva_id: int, datos: ReservaModificacion, usuario: dict = Depends(solo_usuario)):
     try:
-        resultado = servicio.modificar(reserva_id, datos)
+        resultado = servicio.modificar(reserva_id, datos, usuario["usuario_id"])
     except ErrorDominio as error:
         raise a_http(error) from error
     if datos.accion == AccionReserva.CANCELAR:
