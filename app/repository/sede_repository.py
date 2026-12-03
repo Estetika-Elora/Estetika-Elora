@@ -25,6 +25,9 @@ class SedeRepository:
                 return copy.deepcopy(sede)
         return None
 
+    def listar(self) -> list[dict]:
+        return [copy.deepcopy(s) for s in self._sedes]
+
     def listar_por_empresa(self, empresa_id: int) -> list[dict]:
         return [copy.deepcopy(s) for s in self._sedes if s["empresa_id"] == empresa_id]
 

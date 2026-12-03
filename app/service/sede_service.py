@@ -186,6 +186,22 @@ class SedeService:
         sede = self._buscar(sede_id)
         return HorarioResponse(sede_id=sede_id, horario=sede.get("horario", []))
 
+    def obtener_sede(self, sede_id: int) -> dict:
+        """API-I17: datos de la sede para otros módulos (p. ej. su empresa, al cancelar una reserva)."""
+        return self._buscar(sede_id)
+
+    def listar_publicadas(self) -> list[dict]:
+        """RN-14: sedes activas de empresas aprobadas, las únicas que aparecen en la búsqueda."""
+        return [
+            s
+            for s in self._repositorio.listar()
+            if s["estado"] == EstadoRegistro.ACTIVE and self._empresas.esta_aprobada(s["empresa_id"])
+        ]
+
+    def calificacion_promedio(self, sede_id: int) -> float | None:
+        """API-I16: promedio de las reseñas visibles de la sede (RN-35)."""
+        return calcular_promedio(self._resenas_de(sede_id))
+
     def obtener_nombre(self, sede_id: int) -> str:
         """Nombre de la sede para otros módulos (p. ej. la confirmación de una reserva)."""
         return self._buscar(sede_id)["nombre"]
