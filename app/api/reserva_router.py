@@ -60,6 +60,7 @@ servicio = ReservaService(
     empresas=EmpresaService(empresa_repository),
 )
 sedes.registrar_contador_reservas(servicio.contar_futuras)
+disponibilidad.registrar_contador_reservas(servicio.contar_en_rango)
 
 
 def _error(descripcion: str, mensaje: str, data: dict) -> dict:

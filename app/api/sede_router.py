@@ -19,6 +19,7 @@ from app.domain.sede import (
     SedeUpdate,
 )
 from app.repository.bloque_horario_repository import bloque_horario_repository
+from app.repository.bloqueo_repository import bloqueo_repository
 from app.repository.empresa_repository import empresa_repository
 from app.repository.sede_repository import sede_repository
 from app.repository.servicio_repository import servicio_repository
@@ -37,7 +38,7 @@ servicio = SedeService(
     ServicioService(servicio_repository),
 )
 disponibilidad = DisponibilidadService(
-    servicio, ServicioService(servicio_repository), bloque_horario_repository
+    servicio, ServicioService(servicio_repository), bloque_horario_repository, bloqueo_repository
 )
 servicio.registrar_regenerador(disponibilidad.regenerar_sede)
 

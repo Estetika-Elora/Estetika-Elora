@@ -1,4 +1,5 @@
-"""Endpoints de reseñas (HU-46 y HU-50). Solo llaman al servicio y convierten errores en HTTP.
+"""Endpoints de reseñas (HU-46, HU-47, HU-49 y HU-50). Solo llaman al servicio y convierten
+errores en HTTP.
 
 Aquí se conecta el servicio de reseñas con el de sedes (API-I16), para que el detalle de la
 sede (HU-29) y el perfil público de la empresa (HU-15) muestren las reseñas y el promedio.
@@ -13,13 +14,20 @@ from app.api.usuario_router import servicio as usuarios
 from app.domain.errores import ErrorDominio
 from app.domain.resena import (
     MENSAJE_CALIFICACION,
+    MENSAJE_CALIFICACION_SEDE,
+    MENSAJE_RESENA_CON_RESPUESTA,
+    MENSAJE_RESENA_OTRA_EMPRESA,
+    MENSAJE_SEDE_SIN_RESENAS,
     MENSAJE_RESENA_DUPLICADA,
     MENSAJE_RESENAS_SEDE,
     MENSAJE_SIN_RESENAS,
+    CalificacionSedeResponse,
     OrdenResenas,
     ResenaCreate,
     ResenaResponse,
     ResenasSedeResponse,
+    RespuestaCreate,
+    RespuestaResponse,
 )
 from app.repository.resena_repository import resena_repository
 from app.service.resena_service import ResenaService
@@ -128,3 +136,100 @@ def consultar_resenas_sede(
     if not resultado.resenas:
         return RespuestaApi(message=MENSAJE_SIN_RESENAS, data=resultado, success=False)
     return RespuestaApi(message=MENSAJE_RESENAS_SEDE, data=resultado)
+
+
+ERROR_SIN_CONEXION = _error(
+    "No hay conexión con la base de datos",
+    "El servicio no está disponible en este momento. Intente más tarde",
+    {},
+)
+
+
+@router.post(
+    "/resenas/{resena_id}/respuesta",
+    tags=["Reseñas (HU-47)"],
+    status_code=status.HTTP_201_CREATED,
+    response_model=RespuestaApi[RespuestaResponse],
+    responses={
+        400: _error(
+            "La respuesta está vacía o supera 500 caracteres",
+            "El campo respuesta no puede superar 500 caracteres",
+            {"respuesta": None},
+        ),
+        403: _error(
+            "La reseña es de una sede de otra empresa",
+            MENSAJE_RESENA_OTRA_EMPRESA,
+            {"resena_id": 415, "empresa_id": 20},
+        ),
+        404: _error("La reseña no existe", "La reseña no existe", {"resena_id": 999}),
+        409: _error("La reseña ya tiene una respuesta (RN-33)", MENSAJE_RESENA_CON_RESPUESTA, {"resena_id": 415}),
+        503: ERROR_SIN_CONEXION,
+    },
+    summary="Responder públicamente una reseña",
+    description=(
+        "La empresa dueña de la sede publica una respuesta a la reseña, de máximo 500 caracteres. "
+        "Cada reseña admite una sola respuesta (RN-33). La respuesta aparece junto a la reseña "
+        "en GET /sedes/{sede_id}/resenas (HU-50). El empresa_id llega en el body mientras las "
+        "rutas no validen el token."
+    ),
+)
+def responder_resena(resena_id: int, datos: RespuestaCreate):
+    try:
+        resultado = servicio.responder(resena_id, datos)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Respuesta publicada correctamente", data=resultado)
+
+
+@router.get(
+    "/sedes/{sede_id}/calificacion",
+    tags=["Reseñas (HU-49)"],
+    response_model=RespuestaApi[CalificacionSedeResponse],
+    responses={
+        200: {
+            "description": (
+                "Calificación guardada de la sede. Si todavía no tiene reseñas visibles también "
+                "responde 200, con success = false, promedio 0 y total 0"
+            ),
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "con_resenas": {
+                            "summary": "La sede tiene reseñas",
+                            "value": {
+                                "message": MENSAJE_CALIFICACION_SEDE,
+                                "data": {"sede_id": 41, "calificacion_promedio": 4.6, "total_resenas": 28},
+                                "success": True,
+                            },
+                        },
+                        "sin_resenas": {
+                            "summary": "La sede no tiene reseñas",
+                            "value": {
+                                "message": MENSAJE_SEDE_SIN_RESENAS,
+                                "data": {"sede_id": 45, "calificacion_promedio": 0, "total_resenas": 0},
+                                "success": False,
+                            },
+                        },
+                    }
+                }
+            },
+        },
+        404: _error("La sede no existe", "La sede no existe", {"sede_id": 99}),
+        503: ERROR_SIN_CONEXION,
+    },
+    summary="Consultar la calificación promedio de una sede",
+    description=(
+        "Devuelve el promedio (con un decimal) y el total de reseñas visibles de la sede (RN-35). "
+        "El valor se recalcula y se guarda en la sede cada vez que se registra una reseña "
+        "(HU-46); este endpoint solo lee lo guardado. Las reseñas ocultas por moderación no "
+        "cuentan."
+    ),
+)
+def consultar_calificacion_sede(sede_id: int):
+    try:
+        resultado = servicio.consultar_calificacion(sede_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    if resultado.total_resenas == 0:
+        return RespuestaApi(message=MENSAJE_SEDE_SIN_RESENAS, data=resultado, success=False)
+    return RespuestaApi(message=MENSAJE_CALIFICACION_SEDE, data=resultado)
