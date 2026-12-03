@@ -12,8 +12,9 @@ clase, no acceden directamente al repositorio.
 
 `cambiar_estado` (HU-13 · PRO-13):
 1. Quien decide debe ser un administrador de la plataforma activo (403).
-2. La empresa debe existir (404) y estar READY_FOR_REVIEW (409).
-3. Para aprobar se exigen los tres documentos (RN-08, 422) y se asigna el rol
+2. La empresa debe existir (404). Para aprobar se exigen primero los tres documentos (RN-08,
+   422), así una empresa con documentos faltantes recibe ese motivo.
+3. La solicitud debe estar READY_FOR_REVIEW (409). Al aprobar se asigna el rol
    administrador_empresa al representante (API-I15); su cuenta debe existir (404).
 4. Se guarda el estado con las observaciones y se notifica por correo (API-E03). Si el
    correo falla se revierten el estado y el rol, y se responde 503.
@@ -194,21 +195,22 @@ class EmpresaService:
         self._verificar_administrador(administrador_id, empresa_id)
         empresa = self.obtener(empresa_id)
         estado_actual = EstadoEmpresa(empresa["estado"])
-        if estado_actual != EstadoEmpresa.READY_FOR_REVIEW:
-            raise ConflictoEstado(
-                "La empresa no se encuentra lista para revisión",
-                {"empresa_id": empresa_id, "estado": estado_actual.value},
-            )
-
         aprobar = datos.decision == DecisionEmpresa.APROBAR
-        representante, respaldo_rol = None, None
-        if aprobar:
+        if aprobar and estado_actual != EstadoEmpresa.APPROVED:
             faltantes = documentos_faltantes(empresa.get("documentos_legales") or {})
             if faltantes:
                 raise PrecondicionNoCumplida(
                     MENSAJE_DOCUMENTOS_INCOMPLETOS,
                     {"empresa_id": empresa_id, "documentos_faltantes": faltantes},
                 )
+        if estado_actual != EstadoEmpresa.READY_FOR_REVIEW:
+            raise ConflictoEstado(
+                "La empresa no se encuentra lista para revisión",
+                {"empresa_id": empresa_id, "estado": estado_actual.value},
+            )
+
+        representante, respaldo_rol = None, None
+        if aprobar:
             representante, respaldo_rol = self._asignar_rol_representante(empresa, administrador_id)
 
         nuevo_estado = EstadoEmpresa.APPROVED if aprobar else EstadoEmpresa.REJECTED

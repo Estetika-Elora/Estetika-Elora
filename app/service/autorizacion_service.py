@@ -2,7 +2,8 @@
 
 `autenticar` (todas las rutas protegidas):
 1. El token debe tener firma válida y no estar vencido (401).
-2. La cuenta del token debe existir y estar ACTIVE (403 si está suspendida, HU-07).
+2. La cuenta del token debe existir y estar ACTIVE (403 si está suspendida, HU-07). Cada ruta
+   puede dar su propio mensaje para la cuenta suspendida (p. ej. HU-37 al reservar).
 3. El token no puede ser anterior a la suspensión de la cuenta (401, HU-07): así las sesiones
    abiertas antes de suspenderla dejan de valer aunque la cuenta se reactive.
 El rol se lee de la cuenta guardada y no del token, para que un cambio de rol (HU-06) aplique
@@ -57,7 +58,7 @@ class AutorizacionService:
         self._productos = productos
         self._reservas = reservas
 
-    def autenticar(self, token: str | None) -> dict:
+    def autenticar(self, token: str | None, mensaje_cuenta_no_activa: str = MENSAJE_CUENTA_NO_ACTIVA) -> dict:
         if not token:
             raise CredencialesInvalidas(MENSAJE_TOKEN_REQUERIDO, {})
         contenido = seguridad_service.leer_token_acceso(token, self._secreto)
@@ -68,7 +69,7 @@ class AutorizacionService:
         if usuario is None:
             raise CredencialesInvalidas(MENSAJE_TOKEN_INVALIDO, {})
         if usuario["estado"] != EstadoCuenta.ACTIVE:
-            raise OperacionNoPermitida(MENSAJE_CUENTA_NO_ACTIVA, {"usuario_id": usuario["usuario_id"]})
+            raise OperacionNoPermitida(mensaje_cuenta_no_activa, {"usuario_id": usuario["usuario_id"]})
         if token_anterior_a(contenido["iat"], usuario.get("sesiones_invalidadas_en")):
             raise CredencialesInvalidas(MENSAJE_SESION_INVALIDADA, {})
         return usuario
@@ -79,9 +80,9 @@ class AutorizacionService:
             raise OperacionNoPermitida(mensaje, {"usuario_id": usuario["usuario_id"], "rol": usuario["rol"].value})
 
     @staticmethod
-    def verificar_mismo_usuario(usuario: dict, usuario_id: int) -> None:
+    def verificar_mismo_usuario(usuario: dict, usuario_id: int, mensaje: str = MENSAJE_SIN_PERMISOS) -> None:
         if usuario["usuario_id"] != usuario_id:
-            raise OperacionNoPermitida(MENSAJE_SIN_PERMISOS, {"usuario_id": usuario_id})
+            raise OperacionNoPermitida(mensaje, {"usuario_id": usuario_id})
 
     def empresas_del_usuario(self, usuario: dict) -> set[int]:
         """Empresas aprobadas que administra la cuenta (por el correo del representante)."""

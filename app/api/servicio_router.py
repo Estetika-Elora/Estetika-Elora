@@ -131,9 +131,9 @@ def editar_servicio(
     response_model=RespuestaApi[ServicioSedesResponse],
     responses={
         400: _error(
-            "Lista vacía o con sedes repetidas, o una sede es de otra empresa o está inactiva (RN-12)",
-            "La sede 77 no pertenece a la empresa del servicio",
-            {"servicio_id": 9, "sede_id": 77},
+            "Lista vacía o con sedes repetidas",
+            "Debe indicar al menos una sede",
+            {"sedes": []},
         ),
         **RESPUESTAS_EMPRESA_PROPIA,
         404: _error("El servicio o una de las sedes no existe", "La sede no existe", {"sede_id": 99}),
@@ -141,6 +141,11 @@ def editar_servicio(
             "Se quita una sede donde el servicio tiene reservas futuras confirmadas (API-I18)",
             "No se puede quitar la sede 45: el servicio tiene reservas futuras en ella",
             {"servicio_id": 9, "sede_id": 45, "reservas_futuras": 2},
+        ),
+        422: _error(
+            "Una sede es de otra empresa o está inactiva (RN-12). No cambia ninguna asociación",
+            "La sede 77 no pertenece a la empresa del servicio",
+            {"servicio_id": 9, "sede_id": 77},
         ),
         503: ERROR_SIN_CONEXION,
     },

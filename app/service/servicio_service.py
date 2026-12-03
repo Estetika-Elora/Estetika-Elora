@@ -12,7 +12,7 @@ servicios directamente; pasan por aquí, que hace las veces de API interna del m
 `asociar_sedes` (HU-22 · PRO-22):
 1. El servicio debe existir (404) y su empresa estar aprobada (RN-07, 403).
 2. Cada sede se consulta en Sedes (API-I17): debe existir (404), ser de la misma empresa y
-   estar activa (RN-12, 400).
+   estar activa (RN-12, 422).
 3. No se quita una sede donde el servicio tiene reservas futuras confirmadas (API-I18, 409).
 4. La lista reemplaza a la anterior y se generan los horarios de las sedes nuevas (API-I19);
    la búsqueda lee la relación directamente, así que queda al día.
@@ -30,7 +30,7 @@ los routers, porque Reservas, Disponibilidad y Sedes ya dependen de este servici
 
 from typing import Callable
 
-from app.domain.errores import ConflictoEstado, DatosInvalidos, PrecondicionNoCumplida, RecursoNoEncontrado
+from app.domain.errores import ConflictoEstado, PrecondicionNoCumplida, RecursoNoEncontrado
 from app.domain.estados import EstadoRegistro
 from app.domain.servicio import (
     MENSAJE_SERVICIO_CON_RESERVAS,
@@ -126,9 +126,9 @@ class ServicioService:
         sede = self._proveedor_sedes(sede_id)
         data = {"servicio_id": servicio["servicio_id"], "sede_id": sede_id}
         if sede["empresa_id"] != servicio["empresa_id"]:
-            raise DatosInvalidos(f"La sede {sede_id} no pertenece a la empresa del servicio", data)
+            raise PrecondicionNoCumplida(f"La sede {sede_id} no pertenece a la empresa del servicio", data)
         if sede["estado"] != EstadoRegistro.ACTIVE:
-            raise DatosInvalidos(f"La sede {sede_id} no está activa", data)
+            raise PrecondicionNoCumplida(f"La sede {sede_id} no está activa", data)
         return sede
 
     def _regenerar_sedes(self, servicio: dict) -> None:
