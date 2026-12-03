@@ -11,7 +11,7 @@ from app.api.respuestas import RespuestaApi, RespuestaError, a_http
 from app.api.sede_router import servicio as sedes
 from app.domain.busqueda import (
     MENSAJE_BUSQUEDA,
-    MENSAJE_RANGO_PRECIOS,
+    MENSAJE_CIUDAD_OBLIGATORIA,
     MENSAJE_RESULTADOS,
     MENSAJE_SIN_RESULTADOS,
     BusquedaResponse,
@@ -43,15 +43,16 @@ servicio = BusquedaService(sedes, ServicioService(servicio_repository))
         400: {
             "model": RespuestaError,
             "description": (
-                "Un filtro no es válido: precio_min mayor que precio_max, precio negativo, "
+                "Falta la ciudad (HU-26) o un filtro no es válido: precio_min mayor que "
+                "precio_max, precio negativo, "
                 "calificacion_min fuera de 1 a 5, fecha pasada o mal escrita, ubicación incompleta "
                 "o fuera de rango, u orden por distancia sin lat y lng"
             ),
             "content": {
                 "application/json": {
                     "example": {
-                        "message": MENSAJE_RANGO_PRECIOS,
-                        "data": {"precio_min": 150000, "precio_max": 80000},
+                        "message": MENSAJE_CIUDAD_OBLIGATORIA,
+                        "data": {"ciudad": None},
                         "success": False,
                     }
                 }
@@ -65,7 +66,8 @@ servicio = BusquedaService(sedes, ServicioService(servicio_repository))
     summary="Buscar sedes y servicios; filtrar y ordenar por precio, calificación y distancia",
     description=(
         "Busca sedes activas de empresas aprobadas que ofrezcan el servicio (RN-14), sin sesión "
-        "iniciada. Filtra por ciudad, categoría de servicio, texto libre (nombre de la sede, "
+        "iniciada. La ciudad es obligatoria (400 si no llega). Filtra además por categoría de "
+        "servicio, texto libre (nombre de la sede, "
         "empresa o servicio, o descripción del servicio), rango de precio de sus servicios activos, calificación "
         "mínima de sus reseñas visibles y fecha (sedes que atienden ese día). Ordena por precio "
         "(precio_desde de menor a mayor), calificación (de mayor a menor) o distancia (de la "
@@ -77,7 +79,7 @@ servicio = BusquedaService(sedes, ServicioService(servicio_repository))
     ),
 )
 def buscar_sedes(
-    ciudad: str | None = Query(None, examples=["Bucaramanga"]),
+    ciudad: str | None = Query(None, description="Obligatoria", examples=["Bucaramanga"]),
     categoria: str | None = Query(None, description="Categoría del servicio", examples=["Facial"]),
     texto: str | None = Query(None, description="Texto libre opcional", examples=["limpieza"]),
     precio_min: int | None = Query(None, examples=[50000]),

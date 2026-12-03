@@ -1,11 +1,15 @@
 """Endpoints de productos (HU-31) y de su stock (HU-32). Solo llaman al servicio y convierten errores en HTTP.
 
 POST y PUT reciben multipart/form-data porque incluyen imágenes.
+
+Consultar productos es público. Publicar, editar, eliminar y actualizar el stock exige el token
+del administrador de la empresa dueña del producto.
 """
 
-from fastapi import APIRouter, File, Form, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from pydantic import ValidationError
 
+from app.api.autenticacion import RESPUESTAS_EMPRESA_PROPIA, autorizacion, solo_administrador_empresa
 from app.api.respuestas import RESPUESTAS_ERROR, RespuestaApi, a_http, error_validacion
 from app.domain.errores import ErrorDominio
 from app.domain.imagen import TAMANO_MAXIMO_BYTES, ArchivoImagen
@@ -49,12 +53,12 @@ def _leer_imagenes(archivos: list[UploadFile] | None) -> list[ArchivoImagen]:
     tags=["Productos (HU-31)"],
     status_code=status.HTTP_201_CREATED,
     response_model=RespuestaApi[ProductoResponse],
-    responses=RESPUESTAS_ERROR,
+    responses={**RESPUESTAS_ERROR, **RESPUESTAS_EMPRESA_PROPIA},
     summary="Publicar un producto con precio, stock e imágenes",
     description=(
         "Crea un producto para una empresa aprobada (RN-07). Precio mayor que cero y stock no "
         "negativo (RN-16). Entre 1 y 5 imágenes JPG, PNG o WEBP de máximo 5 MB, que se "
-        "guardan en Cloudinary (API-E05)."
+        "guardan en Cloudinary (API-E05). Exige el token del administrador de la empresa."
     ),
 )
 def crear_producto(
@@ -65,7 +69,12 @@ def crear_producto(
     precio: int = Form(..., description="Pesos colombianos, sin decimales", examples=[68000]),
     stock: int = Form(..., examples=[25]),
     imagenes: list[UploadFile] = File(..., description="Entre 1 y 5 imágenes"),
+    usuario: dict = Depends(solo_administrador_empresa),
 ):
+    try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
     try:
         datos = ProductoCreate(
             nombre=nombre, categoria=categoria, descripcion=descripcion, precio=precio, stock=stock
@@ -113,11 +122,12 @@ def obtener_producto(empresa_id: int, producto_id: int):
     "/empresas/{empresa_id}/productos/{producto_id}",
     tags=["Productos (HU-31)"],
     response_model=RespuestaApi[ProductoResponse],
-    responses=RESPUESTAS_ERROR,
+    responses={**RESPUESTAS_ERROR, **RESPUESTAS_EMPRESA_PROPIA},
     summary="Editar un producto",
     description=(
         "Edición parcial: solo se cambian los campos enviados. Si se envían imágenes, "
-        "reemplazan a las anteriores, que se borran del almacenamiento."
+        "reemplazan a las anteriores, que se borran del almacenamiento. Exige el token del "
+        "administrador de la empresa."
     ),
 )
 def actualizar_producto(
@@ -130,7 +140,12 @@ def actualizar_producto(
     stock: int | None = Form(None),
     # Lista vacía por defecto: con `list[UploadFile] | None` FastAPI 0.111 solo toma un archivo.
     imagenes: list[UploadFile] = File([], description="Opcional: reemplaza las imágenes"),
+    usuario: dict = Depends(solo_administrador_empresa),
 ):
+    try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
     try:
         datos = ProductoUpdate(
             nombre=nombre, categoria=categoria, descripcion=descripcion, precio=precio, stock=stock
@@ -148,12 +163,16 @@ def actualizar_producto(
     "/empresas/{empresa_id}/productos/{producto_id}",
     tags=["Productos (HU-31)"],
     response_model=RespuestaApi[ProductoResponse],
-    responses={403: RESPUESTAS_ERROR[403], 404: RESPUESTAS_ERROR[404]},
+    responses={**RESPUESTAS_EMPRESA_PROPIA, 404: RESPUESTAS_ERROR[404]},
     summary="Eliminar un producto",
-    description="Elimina el producto y borra sus imágenes del almacenamiento.",
+    description=(
+        "Elimina el producto y borra sus imágenes del almacenamiento. Exige el token del "
+        "administrador de la empresa."
+    ),
 )
-def eliminar_producto(empresa_id: int, producto_id: int):
+def eliminar_producto(empresa_id: int, producto_id: int, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
         producto = servicio.eliminar(empresa_id, producto_id)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -164,12 +183,13 @@ def eliminar_producto(empresa_id: int, producto_id: int):
     "/productos/{producto_id}/stock",
     tags=["Inventario (HU-32)"],
     response_model=RespuestaApi[StockResponse],
-    responses=RESPUESTAS_ERROR,
+    responses={**RESPUESTAS_ERROR, **RESPUESTAS_EMPRESA_PROPIA},
     summary="Actualizar el stock de un producto",
     description=(
         "Envíe solo uno de los campos: `cantidad` reemplaza el stock por ese valor y `ajuste` "
         "suma o resta al stock actual. El stock resultante no puede ser negativo (RN-16). "
-        "Si queda por debajo de 5 unidades se devuelve `alerta_stock_bajo = true` (RN-20)."
+        "Si queda por debajo de 5 unidades se devuelve `alerta_stock_bajo = true` (RN-20). "
+        "Exige el token del administrador de la empresa dueña del producto."
     ),
     openapi_extra={
         "requestBody": {
@@ -184,8 +204,9 @@ def eliminar_producto(empresa_id: int, producto_id: int):
         }
     },
 )
-def actualizar_stock(producto_id: int, datos: StockUpdate):
+def actualizar_stock(producto_id: int, datos: StockUpdate, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_producto(usuario, producto_id)
         resultado = servicio.actualizar_stock(producto_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error

@@ -4,10 +4,13 @@ o desactivar (HU-25). Solo llaman al servicio y convierten errores en HTTP.
 Aquí se conecta el servicio de servicios con Reservas, para saber si un servicio tiene
 reservas futuras antes de desactivarlo o de quitarle una sede (API-I18), y con Sedes, para
 consultar sus datos (API-I17) y regenerar sus horarios (API-I19).
+
+Todos exigen el token del administrador de la empresa dueña del servicio.
 """
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
+from app.api.autenticacion import RESPUESTAS_EMPRESA_PROPIA, autorizacion, solo_administrador_empresa
 from app.api.reserva_router import servicio as reservas
 from app.api.respuestas import RespuestaApi, RespuestaError, a_http
 from app.api.sede_router import servicio as sedes
@@ -44,11 +47,6 @@ def _error(descripcion: str, mensaje: str, data: dict) -> dict:
     }
 
 
-ERROR_EMPRESA_NO_APROBADA = _error(
-    "La empresa no está aprobada (RN-07)",
-    "La empresa no está aprobada para publicar en la plataforma",
-    {"empresa_id": 19, "estado": "PENDING_APPROVAL"},
-)
 ERROR_SIN_CONEXION = _error(
     "No hay conexión con la base de datos",
     "El servicio no está disponible en este momento. Intente más tarde",
@@ -68,7 +66,7 @@ ERROR_SIN_CONEXION = _error(
             MENSAJE_DURACION,
             {"duracion_min": 50},
         ),
-        403: ERROR_EMPRESA_NO_APROBADA,
+        **RESPUESTAS_EMPRESA_PROPIA,
         404: _error("La empresa no existe", "La empresa no existe", {"empresa_id": 99}),
         503: ERROR_SIN_CONEXION,
     },
@@ -77,11 +75,13 @@ ERROR_SIN_CONEXION = _error(
         "Registra un servicio en el catálogo de una empresa aprobada (RN-07) con nombre, "
         "categoría, descripción, duración y precio. La duración es múltiplo de 15 minutos "
         "(máximo 480) y el precio mayor que cero (RN-11). El servicio queda ACTIVE y sin "
-        "sedes; se asocia a sus sedes con PUT /servicios/{servicio_id}/sedes (HU-22)."
+        "sedes; se asocia a sus sedes con PUT /servicios/{servicio_id}/sedes (HU-22). Exige el "
+        "token del administrador de la empresa."
     ),
 )
-def crear_servicio(empresa_id: int, datos: ServicioCreate):
+def crear_servicio(empresa_id: int, datos: ServicioCreate, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
         resultado = servicio.crear(empresa_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -98,7 +98,7 @@ def crear_servicio(empresa_id: int, datos: ServicioCreate):
             "El precio debe ser mayor que cero",
             {"precio": 0},
         ),
-        403: ERROR_EMPRESA_NO_APROBADA,
+        **RESPUESTAS_EMPRESA_PROPIA,
         404: _error(
             "La empresa no existe, o el servicio no existe o es de otra empresa",
             "El servicio no existe",
@@ -110,11 +110,15 @@ def crear_servicio(empresa_id: int, datos: ServicioCreate):
     description=(
         "Edición parcial: solo cambian los campos enviados, con las mismas validaciones de la "
         "creación (RN-11). Si cambia la duración se regeneran los horarios disponibles de sus "
-        "sedes (API-I19). Solo empresas aprobadas (RN-07)."
+        "sedes (API-I19). Solo empresas aprobadas (RN-07). Exige el token del administrador de "
+        "la empresa."
     ),
 )
-def editar_servicio(empresa_id: int, servicio_id: int, datos: ServicioUpdate):
+def editar_servicio(
+    empresa_id: int, servicio_id: int, datos: ServicioUpdate, usuario: dict = Depends(solo_administrador_empresa)
+):
     try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
         resultado = servicio.actualizar(empresa_id, servicio_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -131,7 +135,7 @@ def editar_servicio(empresa_id: int, servicio_id: int, datos: ServicioUpdate):
             "La sede 77 no pertenece a la empresa del servicio",
             {"servicio_id": 9, "sede_id": 77},
         ),
-        403: ERROR_EMPRESA_NO_APROBADA,
+        **RESPUESTAS_EMPRESA_PROPIA,
         404: _error("El servicio o una de las sedes no existe", "La sede no existe", {"sede_id": 99}),
         409: _error(
             "Se quita una sede donde el servicio tiene reservas futuras confirmadas (API-I18)",
@@ -146,11 +150,13 @@ def editar_servicio(empresa_id: int, servicio_id: int, datos: ServicioUpdate):
         "Cada sede se consulta en Sedes (API-I17) y debe ser activa y de la misma empresa del "
         "servicio (RN-12). No se puede quitar una sede donde el servicio tiene reservas "
         "futuras confirmadas (API-I18). En las sedes nuevas se generan los horarios "
-        "disponibles (API-I19) y el servicio aparece de inmediato en la búsqueda."
+        "disponibles (API-I19) y el servicio aparece de inmediato en la búsqueda. Exige el token "
+        "del administrador de la empresa dueña del servicio."
     ),
 )
-def asociar_sedes(servicio_id: int, datos: ServicioSedesUpdate):
+def asociar_sedes(servicio_id: int, datos: ServicioSedesUpdate, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_servicio(usuario, servicio_id)
         resultado = servicio.asociar_sedes(servicio_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -163,7 +169,7 @@ def asociar_sedes(servicio_id: int, datos: ServicioSedesUpdate):
     response_model=RespuestaApi[ServicioEstadoResponse],
     responses={
         400: _error("El estado no es ACTIVE ni INACTIVE", "El campo estado no es válido", {"estado": "BORRADO"}),
-        403: ERROR_EMPRESA_NO_APROBADA,
+        **RESPUESTAS_EMPRESA_PROPIA,
         404: _error("El servicio no existe", "El servicio no existe", {"servicio_id": 99}),
         409: _error(
             "El servicio tiene reservas futuras confirmadas (API-I18) o ya está en ese estado",
@@ -178,11 +184,15 @@ def asociar_sedes(servicio_id: int, datos: ServicioSedesUpdate):
         "búsqueda y no se puede reservar, pero se conservan sus reservas pasadas y sus reseñas. "
         "No se permite desactivarlo si tiene reservas futuras confirmadas (API-I18). ACTIVE lo "
         "vuelve a publicar y regenera los horarios disponibles de sus sedes (API-I19). Solo "
-        "empresas aprobadas (RN-07)."
+        "empresas aprobadas (RN-07). Exige el token del administrador de la empresa dueña del "
+        "servicio."
     ),
 )
-def cambiar_estado_servicio(servicio_id: int, datos: ServicioEstadoUpdate):
+def cambiar_estado_servicio(
+    servicio_id: int, datos: ServicioEstadoUpdate, usuario: dict = Depends(solo_administrador_empresa)
+):
     try:
+        autorizacion.verificar_servicio(usuario, servicio_id)
         resultado = servicio.cambiar_estado(servicio_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error

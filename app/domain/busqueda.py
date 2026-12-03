@@ -3,6 +3,7 @@
 
 Reglas:
 - RN-14: solo aparecen sedes activas de empresas aprobadas que ofrezcan algún servicio activo.
+- HU-26: la ciudad es obligatoria; la categoría y el texto son opcionales.
 - La ciudad, la categoría y el texto se comparan sin distinguir mayúsculas ni tildes.
 - El texto busca en el nombre de la sede, en la razón social de la empresa y en el nombre y
   la descripción de los servicios. Si coincide con la sede o la empresa cuentan todos sus
@@ -35,6 +36,7 @@ RADIO_TIERRA_KM = 6371.0
 MENSAJE_BUSQUEDA = "Búsqueda exitosa"
 MENSAJE_RESULTADOS = "Resultados filtrados correctamente"
 MENSAJE_SIN_RESULTADOS = "No se encontraron resultados para la búsqueda"
+MENSAJE_CIUDAD_OBLIGATORIA = "El parámetro ciudad es obligatorio"
 MENSAJE_RANGO_PRECIOS = "El rango de precios no es valido: precio_min no puede ser mayor que precio_max"
 
 
@@ -136,7 +138,10 @@ def leer_fecha_busqueda(valor: str | None, hoy: date) -> date | None:
 
 
 def validar_filtros(filtros: FiltrosBusqueda) -> None:
-    """HU-27: un rango que no tiene sentido se rechaza indicando el filtro inválido."""
+    """HU-26: la ciudad es obligatoria. HU-27: un rango que no tiene sentido se rechaza
+    indicando el filtro inválido."""
+    if filtros.ciudad is None or not filtros.ciudad.strip():
+        raise DatosInvalidos(MENSAJE_CIUDAD_OBLIGATORIA, {"ciudad": None})
     for campo in ("precio_min", "precio_max"):
         valor = getattr(filtros, campo)
         if valor is not None and valor < 0:

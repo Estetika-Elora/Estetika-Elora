@@ -4,14 +4,15 @@ Flujo de `cambiar_estado`:
 1. La cuenta debe existir. Al suspender, el motivo es obligatorio (RN-04).
 2. Solo una cuenta ACTIVE se suspende y solo una SUSPENDED se reactiva (409 en otro caso).
 3. Se guarda el estado nuevo y el cambio queda en la bitácora de la cuenta
-   (`historial_estado`). Al suspender se marca `sesiones_invalidadas_en`, para que los
-   tokens emitidos antes dejen de valer cuando las rutas validen el JWT.
+   (`historial_estado`). Al suspender se marca `sesiones_invalidadas_en`: los tokens
+   emitidos antes dejan de valer (401), aunque la cuenta se reactive después
+   (AutorizacionService).
 4. Se avisa al titular por correo (API-E03). Si el correo falla, el cambio se mantiene y la
    respuesta trae `notificado = false`.
 
-Con la cuenta suspendida, el login (HU-02) y las reservas (HU-37) ya la rechazan.
-La validación de que quien llama sea el administrador de la plataforma queda pendiente hasta
-que las rutas validen el JWT.
+Con la cuenta suspendida, el login (HU-02) la rechaza y toda ruta protegida responde 403, así
+que no puede reservar (HU-37) ni reseñar (HU-46). Solo un administrador de la plataforma llega
+a este servicio: la ruta exige su token.
 """
 
 from datetime import datetime, timezone

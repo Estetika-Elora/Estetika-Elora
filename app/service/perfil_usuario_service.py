@@ -6,8 +6,7 @@ Flujo de `actualizar_perfil`:
    antes de subirla al almacenamiento (API-E05).
 3. Se guardan los cambios, se borra la foto anterior y se devuelve el perfil actualizado.
 
-La validación de que el token sea del mismo usuario (403) queda pendiente hasta que las
-rutas validen el JWT.
+La ruta solo llega aquí con el token del mismo usuario; con el de otra cuenta responde 403.
 """
 
 import logging

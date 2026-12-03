@@ -2,12 +2,16 @@
 
 Aquí también se arman los servicios de sedes y de disponibilidad (HU-23) y se conectan
 entre sí, para que guardar el horario de una sede (HU-17) regenere sus horarios.
+
+Consultar sedes y su detalle es público. Crear, editar, eliminar y activar o desactivar una
+sede exige el token del administrador de su empresa.
 """
 
 import os
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
+from app.api.autenticacion import RESPUESTAS_EMPRESA_PROPIA, autorizacion, solo_administrador_empresa
 from app.api.respuestas import RESPUESTAS_ERROR, RespuestaApi, RespuestaError, a_http
 from app.domain.errores import ErrorDominio
 from app.domain.sede import (
@@ -48,15 +52,17 @@ servicio.registrar_regenerador(disponibilidad.regenerar_sede)
     tags=["Sedes (HU-16)"],
     status_code=status.HTTP_201_CREATED,
     response_model=RespuestaApi[SedeResponse],
-    responses=RESPUESTAS_ERROR,
+    responses={**RESPUESTAS_ERROR, **RESPUESTAS_EMPRESA_PROPIA},
     summary="Registrar una sede con dirección validada en el mapa",
     description=(
         "Crea una sede para una empresa aprobada (RN-07). La dirección se valida con "
-        "Nominatim de OpenStreetMap (API-E04) y se guardan su latitud y longitud."
+        "Nominatim de OpenStreetMap (API-E04) y se guardan su latitud y longitud. Exige el "
+        "token del administrador de la empresa."
     ),
 )
-def crear_sede(empresa_id: int, datos: SedeCreate):
+def crear_sede(empresa_id: int, datos: SedeCreate, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
         sede = servicio.crear(empresa_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -97,15 +103,18 @@ def obtener_sede(empresa_id: int, sede_id: int):
     "/empresas/{empresa_id}/sedes/{sede_id}",
     tags=["Sedes (HU-16)"],
     response_model=RespuestaApi[SedeResponse],
-    responses=RESPUESTAS_ERROR,
+    responses={**RESPUESTAS_ERROR, **RESPUESTAS_EMPRESA_PROPIA},
     summary="Editar una sede",
     description=(
         "Edición parcial: solo se cambian los campos enviados. Si cambia la dirección o la "
-        "ciudad, se vuelve a validar en el mapa."
+        "ciudad, se vuelve a validar en el mapa. Exige el token del administrador de la empresa."
     ),
 )
-def actualizar_sede(empresa_id: int, sede_id: int, datos: SedeUpdate):
+def actualizar_sede(
+    empresa_id: int, sede_id: int, datos: SedeUpdate, usuario: dict = Depends(solo_administrador_empresa)
+):
     try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
         sede = servicio.actualizar(empresa_id, sede_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -116,11 +125,13 @@ def actualizar_sede(empresa_id: int, sede_id: int, datos: SedeUpdate):
     "/empresas/{empresa_id}/sedes/{sede_id}",
     tags=["Sedes (HU-16)"],
     response_model=RespuestaApi[SedeResponse],
-    responses={403: RESPUESTAS_ERROR[403], 404: RESPUESTAS_ERROR[404]},
+    responses={**RESPUESTAS_EMPRESA_PROPIA, 404: RESPUESTAS_ERROR[404]},
     summary="Eliminar una sede",
+    description="Exige el token del administrador de la empresa.",
 )
-def eliminar_sede(empresa_id: int, sede_id: int):
+def eliminar_sede(empresa_id: int, sede_id: int, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_empresa(usuario, empresa_id)
         sede = servicio.eliminar(empresa_id, sede_id)
     except ErrorDominio as error:
         raise a_http(error) from error
@@ -133,6 +144,7 @@ def eliminar_sede(empresa_id: int, sede_id: int):
     response_model=RespuestaApi[SedeEstadoResponse],
     responses={
         **RESPUESTAS_ERROR,
+        **RESPUESTAS_EMPRESA_PROPIA,
         409: {
             "model": RespuestaError,
             "description": "La sede tiene reservas futuras confirmadas (RN-10) o ya está en ese estado",
@@ -152,11 +164,13 @@ def eliminar_sede(empresa_id: int, sede_id: int):
         "INACTIVE retira la sede: no se puede consultar su disponibilidad ni reservar en ella. "
         "No se permite desactivarla si tiene reservas futuras confirmadas (RN-10, API-I18). "
         "ACTIVE la vuelve a publicar y regenera sus horarios disponibles (API-I19). "
-        "Solo empresas aprobadas (RN-07)."
+        "Solo empresas aprobadas (RN-07). Exige el token del administrador de la empresa dueña "
+        "de la sede."
     ),
 )
-def cambiar_estado_sede(sede_id: int, datos: SedeEstadoUpdate):
+def cambiar_estado_sede(sede_id: int, datos: SedeEstadoUpdate, usuario: dict = Depends(solo_administrador_empresa)):
     try:
+        autorizacion.verificar_sede(usuario, sede_id)
         resultado = servicio.cambiar_estado(sede_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
