@@ -11,13 +11,16 @@ from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa
 
 from app.api import (  # noqa: E402
     auth_router,
+    busqueda_router,
     disponibilidad_router,
+    empresa_router,
     horario_sede_router,
     producto_router,
+    resena_router,
     reserva_router,
     sede_router,
+    servicio_router,
     usuario_router,
-    empresa_router
 )
 from app.api.respuestas import cuerpo_error, traducir_errores_validacion  # noqa: E402
 from app.service.almacenamiento_service import AlmacenamientoLocal  # noqa: E402
@@ -32,6 +35,9 @@ app.include_router(disponibilidad_router.router)
 app.include_router(producto_router.router)
 app.include_router(reserva_router.router)
 app.include_router(empresa_router.router)
+app.include_router(resena_router.router)
+app.include_router(servicio_router.router)
+app.include_router(busqueda_router.router)
 
 # Sin credenciales de Cloudinary las imágenes se guardan en local y se sirven en /uploads.
 if isinstance(producto_router.almacenamiento, AlmacenamientoLocal):

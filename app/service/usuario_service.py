@@ -71,6 +71,8 @@ class UsuarioService:
                 "nombre": datos.nombre,
                 "correo": datos.correo,
                 "telefono": datos.telefono,
+                "ciudad": None,
+                "foto": None,
                 "contrasena_hash": seguridad_service.hashear_contrasena(datos.contrasena),
                 "rol": Rol.USUARIO,
                 "estado": EstadoCuenta.PENDING_VERIFICATION,

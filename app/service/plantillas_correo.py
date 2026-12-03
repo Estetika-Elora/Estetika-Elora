@@ -226,3 +226,164 @@ def correo_solicitud_empresa_recibida(
         html=html,
         texto=texto,
     )
+
+
+def correo_cambio_estado_cuenta(destinatario: str, nombre: str, suspendida: bool, motivo: str | None) -> Correo:
+    primer_nombre = nombre.split()[0]
+    if suspendida:
+        asunto = "Tu cuenta en Estetika Elora fue suspendida"
+        aviso = (
+            "Tu cuenta fue suspendida por el administrador de la plataforma. Mientras siga "
+            "suspendida no podrás iniciar sesión, crear reservas ni publicar reseñas."
+        )
+        cierre = "Si crees que se trata de un error, responde a este correo para revisar tu caso."
+    else:
+        asunto = "Tu cuenta en Estetika Elora fue reactivada"
+        aviso = "Tu cuenta fue reactivada. Ya puedes iniciar sesión y reservar servicios de nuevo."
+        cierre = "Gracias por ser parte de Estetika Elora."
+
+    motivo_html = (
+        f'<p style="margin:0 0 16px;"><strong>Motivo:</strong> {escape(motivo)}</p>' if motivo else ""
+    )
+
+    html = f"""\
+<!doctype html>
+<html lang="es">
+<body style="margin:0;padding:0;background:{COLOR_FONDO};font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{COLOR_FONDO};padding:32px 16px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
+        <tr><td style="background:{COLOR_MARCA};padding:24px;text-align:center;color:#ffffff;font-size:24px;font-weight:bold;letter-spacing:1px;">
+          Estetika Elora
+        </td></tr>
+        <tr><td style="padding:32px 32px 8px;color:#333333;font-size:16px;line-height:1.6;">
+          <p style="margin:0 0 16px;font-size:20px;font-weight:bold;color:{COLOR_MARCA_OSCURO};">¡Hola, {escape(primer_nombre)}!</p>
+          <p style="margin:0 0 16px;">{escape(aviso)}</p>
+          {motivo_html}
+        </td></tr>
+        <tr><td style="padding:0 32px 32px;color:#888888;font-size:14px;line-height:1.6;">
+          <p style="margin:0;">{escape(cierre)}</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>"""
+
+    texto = f"¡Hola, {primer_nombre}!\n\n{aviso}\n\n"
+    if motivo:
+        texto += f"Motivo: {motivo}\n\n"
+    texto += cierre
+
+    return Correo(
+        destinatario=destinatario,
+        nombre_destinatario=nombre,
+        asunto=asunto,
+        html=html,
+        texto=texto,
+    )
+
+
+def _html_con_detalle(saludo: str, aviso: str, filas: list[tuple[str, str]], cierre: str) -> str:
+    """Cuerpo HTML con el saludo, un aviso, una tabla de detalles y un cierre."""
+    filas_html = "".join(
+        f'<tr><td style="padding:6px 0;color:#888888;width:35%;">{escape(etiqueta)}</td>'
+        f'<td style="padding:6px 0;font-weight:bold;">{escape(valor)}</td></tr>'
+        for etiqueta, valor in filas
+    )
+    return f"""\
+<!doctype html>
+<html lang="es">
+<body style="margin:0;padding:0;background:{COLOR_FONDO};font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{COLOR_FONDO};padding:32px 16px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
+        <tr><td style="background:{COLOR_MARCA};padding:24px;text-align:center;color:#ffffff;font-size:24px;font-weight:bold;letter-spacing:1px;">
+          Estetika Elora
+        </td></tr>
+        <tr><td style="padding:32px 32px 8px;color:#333333;font-size:16px;line-height:1.6;">
+          <p style="margin:0 0 16px;font-size:20px;font-weight:bold;color:{COLOR_MARCA_OSCURO};">{escape(saludo)}</p>
+          <p style="margin:0 0 16px;">{escape(aviso)}</p>
+        </td></tr>
+        <tr><td style="padding:0 32px 24px;color:#333333;font-size:15px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">{filas_html}</table>
+        </td></tr>
+        <tr><td style="padding:0 32px 32px;color:#888888;font-size:14px;line-height:1.6;">
+          <p style="margin:0;">{escape(cierre)}</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>"""
+
+
+def _texto_con_detalle(saludo: str, aviso: str, filas: list[tuple[str, str]], cierre: str) -> str:
+    detalle = "\n".join(f"{etiqueta}: {valor}" for etiqueta, valor in filas)
+    return f"{saludo}\n\n{aviso}\n\n{detalle}\n\n{cierre}"
+
+
+def correo_resultado_solicitud_empresa(
+    destinatario: str, nombre: str, razon_social: str, aprobada: bool, observaciones: str | None
+) -> Correo:
+    """HU-13: informa al representante si su empresa fue aprobada o rechazada."""
+    saludo = f"¡Hola, {nombre.split()[0] if nombre.split() else nombre}!"
+    if aprobada:
+        asunto = "Tu empresa fue aprobada en Estetika Elora"
+        aviso = (
+            f"La solicitud de registro de {razon_social} fue aprobada. Ya tienes el rol de "
+            "administrador de empresa y puedes publicar sedes, servicios y productos."
+        )
+        cierre = "Gracias por ser parte de Estetika Elora."
+    else:
+        asunto = "Tu solicitud de empresa en Estetika Elora fue rechazada"
+        aviso = f"La solicitud de registro de {razon_social} fue rechazada."
+        cierre = "Puedes corregir los documentos y volver a cargarlos para una nueva revisión."
+    filas = [
+        ("Empresa", razon_social),
+        ("Resultado", "Aprobada" if aprobada else "Rechazada"),
+        ("Observaciones", observaciones or "Sin observaciones"),
+    ]
+    return Correo(
+        destinatario=destinatario,
+        nombre_destinatario=nombre,
+        asunto=asunto,
+        html=_html_con_detalle(saludo, aviso, filas, cierre),
+        texto=_texto_con_detalle(saludo, aviso, filas, cierre),
+    )
+
+
+def correo_reserva_modificada_empresa(
+    destinatario: str,
+    razon_social: str,
+    reserva_id: int,
+    accion: str,
+    sede: str,
+    servicio: str,
+    horario_anterior: str,
+    horario_nuevo: str | None,
+) -> Correo:
+    """HU-39: avisa a la empresa que un usuario canceló o reprogramó una reserva."""
+    saludo = f"¡Hola, {razon_social}!"
+    if horario_nuevo is None:
+        asunto = f"Reserva #{reserva_id} cancelada"
+        aviso = "Un usuario canceló su reserva. El horario quedó libre para otros usuarios."
+        filas = [("Reserva", f"#{reserva_id}"), ("Servicio", servicio), ("Sede", sede), ("Horario", horario_anterior)]
+    else:
+        asunto = f"Reserva #{reserva_id} reprogramada"
+        aviso = "Un usuario reprogramó su reserva. El horario anterior quedó libre."
+        filas = [
+            ("Reserva", f"#{reserva_id}"),
+            ("Servicio", servicio),
+            ("Sede", sede),
+            ("Horario anterior", horario_anterior),
+            ("Horario nuevo", horario_nuevo),
+        ]
+    cierre = f"Acción realizada por el usuario: {accion}."
+    return Correo(
+        destinatario=destinatario,
+        nombre_destinatario=razon_social,
+        asunto=asunto,
+        html=_html_con_detalle(saludo, aviso, filas, cierre),
+        texto=_texto_con_detalle(saludo, aviso, filas, cierre),
+    )

@@ -1,5 +1,6 @@
 """Endpoints de reservas (MOD-05): horarios libres (HU-36), creación de reservas (HU-37),
-historial de reservas del usuario (HU-05) y cierre de la reserva (HU-40).
+cancelación y reprogramación (HU-39), historial de reservas del usuario (HU-05) y cierre de
+la reserva (HU-40).
 
 Solo llaman al servicio de reservas y convierten errores en HTTP. Reutilizan las instancias
 de sedes y disponibilidad del router de sedes (HU-16, HU-23) y la de usuarios (HU-01).
@@ -20,21 +21,29 @@ from app.domain.reserva import (
     MENSAJE_CON_HORARIOS,
     MENSAJE_HISTORIAL,
     MENSAJE_HISTORIAL_VACIO,
+    MENSAJE_FALTA_NUEVO_HORARIO,
     MENSAJE_HORARIO_NO_DISPONIBLE,
+    MENSAJE_RESERVA_AJENA,
     MENSAJE_RESERVA_CERRADA,
     MENSAJE_RESERVA_NO_EXISTE,
+    MENSAJE_RESERVA_NO_MODIFICABLE,
     MENSAJE_RESERVA_YA_CERRADA,
     MENSAJE_SIN_HORARIOS,
     CierreRequest,
     CierreResponse,
     DisponibilidadResponse,
     HistorialResponse,
+    AccionReserva,
     ReservaCreate,
+    ReservaModificacion,
+    ReservaModificacionResponse,
     ReservaResponse,
 )
+from app.repository.empresa_repository import empresa_repository
 from app.repository.reserva_repository import reserva_repository
 from app.repository.servicio_repository import servicio_repository
 from app.service.correo_service import crear_servicio_correo
+from app.service.empresa_service import EmpresaService
 from app.service.reserva_service import ReservaService
 from app.service.servicio_service import ServicioService
 
@@ -48,6 +57,7 @@ servicio = ReservaService(
     usuarios,
     crear_servicio_correo(),
     ServicioService(servicio_repository),
+    empresas=EmpresaService(empresa_repository),
 )
 sedes.registrar_contador_reservas(servicio.contar_futuras)
 
@@ -340,3 +350,55 @@ def cerrar_reserva(reserva_id: int, datos: CierreRequest):
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message=MENSAJE_RESERVA_CERRADA, data=resultado)
+
+
+@router.patch(
+    "/reservas/{reserva_id}",
+    tags=["Reservas (HU-39)"],
+    response_model=RespuestaApi[ReservaModificacionResponse],
+    responses={
+        400: _error(
+            "La acción no es cancelar ni reprogramar, o al reprogramar falta nueva_fecha o nueva_hora",
+            MENSAJE_FALTA_NUEVO_HORARIO,
+            {},
+        ),
+        403: _error("La reserva no es del usuario", MENSAJE_RESERVA_AJENA, {"reserva_id": 1050}),
+        404: _error("La reserva no existe", MENSAJE_RESERVA_NO_EXISTE, {"reserva_id": 9999}),
+        409: _error(
+            "La reserva no está CONFIRMED, o el horario nuevo no está libre (RN-21)",
+            MENSAJE_RESERVA_NO_MODIFICABLE,
+            {"reserva_id": 1050, "estado": "CANCELLED"},
+        ),
+        422: _error(
+            "No se cumple la antelación mínima de la política de la empresa (RN-24)",
+            "No es posible cancelar: la política de la empresa exige mínimo 24 horas de antelación",
+            {"reserva_id": 1050, "horas_restantes": 6, "horas_minimas": 24},
+        ),
+        503: _error(
+            "No hay conexión con la base de datos",
+            "El servicio no está disponible en este momento. Intente más tarde",
+            {},
+        ),
+    },
+    summary="Cancelar o reprogramar una reserva según la política de la empresa",
+    description=(
+        "El usuario cancela o reprograma su propia reserva CONFIRMED. Se consulta la política "
+        "de cancelación de la empresa (API-I02) y solo se permite si faltan al menos sus horas "
+        "mínimas para la cita (RN-24); si no, 422 con las horas restantes. Al cancelar la "
+        "reserva queda CANCELLED; al reprogramar, el horario nuevo debe estar entre los libres "
+        "(API-I03, RN-21). En ambos casos el horario anterior queda libre y se avisa a la "
+        "empresa por correo (API-E03); si el correo falla el cambio se conserva y "
+        "correo_enviado = false. El usuario_id llega en el body mientras las rutas no validen "
+        "el token."
+    ),
+)
+def modificar_reserva(reserva_id: int, datos: ReservaModificacion):
+    try:
+        resultado = servicio.modificar(reserva_id, datos)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    if datos.accion == AccionReserva.CANCELAR:
+        mensaje = "Reserva cancelada correctamente"
+    else:
+        mensaje = "Reserva reprogramada correctamente"
+    return RespuestaApi(message=mensaje, data=resultado)

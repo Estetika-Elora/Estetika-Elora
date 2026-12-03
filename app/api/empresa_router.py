@@ -1,6 +1,13 @@
-"""Endpoints de empresas (HU-11, HU-14 y HU-19). La lógica de negocio vive en EmpresaService.
+"""Endpoints de empresas (HU-11, HU-12, HU-13, HU-14, HU-15 y HU-19). La lógica de negocio vive
+en EmpresaService.
 
-La edición de la empresa (HU-14) recibe multipart/form-data porque puede incluir el logo.
+El perfil público (HU-15) usa el servicio de sedes, que reúne las sedes activas y sus reseñas.
+
+La carga de documentos (HU-12) y la edición de la empresa (HU-14) reciben multipart/form-data
+porque incluyen archivos.
+
+La aprobación o el rechazo (HU-13) recibe el id del administrador en el body mientras las
+rutas no validen el JWT; el servicio comprueba que sea un administrador de la plataforma.
 """
 
 from fastapi import APIRouter, File, Form, UploadFile, status
@@ -13,20 +20,36 @@ from app.api.respuestas import (
     a_http,
     error_validacion,
 )
+from app.api.sede_router import servicio as sedes
+from app.domain.documento import (
+    MENSAJE_DOCUMENTOS_INCOMPLETOS,
+    MENSAJE_TAMANO_DOCUMENTO,
+    ArchivoDocumento,
+    TipoDocumento,
+)
 from app.domain.empresa import (
+    MENSAJE_EMPRESA_NO_DISPONIBLE,
+    CambioEstadoEmpresa,
+    CambioEstadoEmpresaResponse,
+    DocumentosEmpresaResponse,
     EmpresaCreate,
     EmpresaPerfilResponse,
     EmpresaResponse,
     EmpresaUpdate,
+    EstadoEmpresa,
+    PerfilPublicoEmpresaResponse,
     PoliticaCancelacionResponse,
     PoliticaCancelacionUpdate,
 )
 from app.domain.errores import ErrorDominio
 from app.domain.imagen import TAMANO_MAXIMO_BYTES, ArchivoImagen
+from app.domain.usuario import MENSAJE_SIN_PERMISOS
 from app.repository.empresa_repository import empresa_repository
+from app.repository.usuario_repository import usuario_repository
 from app.service.almacenamiento_service import crear_almacenamiento
 from app.service.correo_service import crear_servicio_correo
 from app.service.empresa_service import EmpresaService
+from app.service.rol_usuario_service import RolUsuarioService
 
 router = APIRouter(prefix="/api/v1")
 
@@ -34,12 +57,22 @@ servicio = EmpresaService(
     repositorio=empresa_repository,
     correo=crear_servicio_correo(),
     almacenamiento=crear_almacenamiento(),
+    usuarios=usuario_repository,
+    servicio_roles=RolUsuarioService(usuario_repository),
 )
 
 RESPUESTAS_EMPRESA = {
     **RESPUESTAS_ERROR,
     409: {"model": RespuestaError, "description": "El NIT ya se encuentra registrado"},
 }
+
+
+def _error(descripcion: str, mensaje: str, data: dict) -> dict:
+    return {
+        "model": RespuestaError,
+        "description": descripcion,
+        "content": {"application/json": {"example": {"message": mensaje, "data": data, "success": False}}},
+    }
 
 
 @router.post(
@@ -59,11 +92,7 @@ def crear_empresa(datos: EmpresaCreate):
         empresa = servicio.registrar(datos)
     except ErrorDominio as error:
         raise a_http(error) from error
-
-    return RespuestaApi(
-        message="Empresa registrada, pendiente de aprobación",
-        data=empresa,
-    )
+    return RespuestaApi(message="Empresa registrada, pendiente de aprobación", data=empresa)
 
 
 @router.get(
@@ -74,12 +103,7 @@ def crear_empresa(datos: EmpresaCreate):
     summary="Obtener todas las empresas",
 )
 def listar_empresas():
-    empresas = servicio.listar()
-
-    return RespuestaApi(
-        message="Empresas consultadas correctamente",
-        data=empresas,
-    )
+    return RespuestaApi(message="Empresas consultadas correctamente", data=servicio.listar())
 
 
 @router.get(
@@ -90,17 +114,132 @@ def listar_empresas():
     summary="Obtener empresa por ID",
 )
 def obtener_empresa(empresa_id: int):
-    """Obtiene una empresa mediante su identificador."""
-
     try:
         empresa = servicio.obtener(empresa_id)
     except ErrorDominio as error:
         raise a_http(error) from error
+    return RespuestaApi(message="Empresa consultada correctamente", data=empresa)
 
-    return RespuestaApi(
-        message="Empresa consultada correctamente",
-        data=empresa,
+
+def _leer_documento(archivo: UploadFile | None) -> ArchivoDocumento | None:
+    """Pasa el archivo subido a un objeto del dominio; lee como máximo 5 MB + 1 byte."""
+    if archivo is None or not archivo.filename:
+        return None
+    return ArchivoDocumento(
+        nombre=archivo.filename,
+        tipo_contenido=archivo.content_type or "",
+        contenido=archivo.file.read(TAMANO_MAXIMO_BYTES + 1),
     )
+
+
+@router.post(
+    "/empresas/{empresa_id}/documentos",
+    tags=["Empresas (HU-12)"],
+    status_code=status.HTTP_201_CREATED,
+    response_model=RespuestaApi[DocumentosEmpresaResponse],
+    responses={
+        400: _error(
+            "Ningún archivo enviado, archivo vacío, formato distinto de PDF/JPG/PNG o más de 5 MB",
+            MENSAJE_TAMANO_DOCUMENTO,
+            {"empresa_id": 19, "tipo": "camara_comercio"},
+        ),
+        404: _error("La empresa no existe", "La empresa no existe", {"empresa_id": 99}),
+        409: _error(
+            "La empresa ya está aprobada",
+            "La empresa ya está aprobada, no necesita cargar documentos",
+            {"empresa_id": 18, "estado": "APPROVED"},
+        ),
+        503: _error(
+            "El almacenamiento de documentos no está disponible (API-E05)",
+            "No fue posible almacenar las imágenes en este momento",
+            {},
+        ),
+    },
+    summary="Cargar el RUT, la cámara de comercio y el permiso sanitario de la empresa",
+    description=(
+        "Recibe uno o varios documentos legales en multipart/form-data: rut, camara_comercio y "
+        "permiso_sanitario. Cada uno debe ser PDF, JPG o PNG de máximo 5 MB; si alguno no "
+        "cumple no se guarda ninguno. Los archivos se suben al almacenamiento en la nube "
+        "(API-E05) y reemplazan al documento anterior del mismo tipo. Cuando la empresa tiene "
+        "los tres documentos (RN-08) la solicitud queda en READY_FOR_REVIEW; si falta alguno "
+        "sigue en PENDING_APPROVAL."
+    ),
+)
+def cargar_documentos(
+    empresa_id: int,
+    rut: UploadFile | None = File(None, description="RUT de la empresa (PDF, JPG o PNG)"),
+    camara_comercio: UploadFile | None = File(
+        None, description="Certificado de cámara de comercio (PDF, JPG o PNG)"
+    ),
+    permiso_sanitario: UploadFile | None = File(None, description="Permiso sanitario (PDF, JPG o PNG)"),
+):
+    recibidos = {
+        TipoDocumento.RUT: _leer_documento(rut),
+        TipoDocumento.CAMARA_COMERCIO: _leer_documento(camara_comercio),
+        TipoDocumento.PERMISO_SANITARIO: _leer_documento(permiso_sanitario),
+    }
+    archivos = {tipo: archivo for tipo, archivo in recibidos.items() if archivo is not None}
+    try:
+        resultado = servicio.cargar_documentos(empresa_id, archivos)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Documentos cargados correctamente", data=resultado)
+
+
+@router.patch(
+    "/empresas/{empresa_id}/estado",
+    tags=["Empresas (HU-13)"],
+    response_model=RespuestaApi[CambioEstadoEmpresaResponse],
+    responses={
+        400: _error(
+            "La decisión no es aprobar ni rechazar, o se rechaza sin observaciones",
+            "Las observaciones son obligatorias para rechazar una empresa",
+            {},
+        ),
+        403: _error(
+            "Quien decide no es un administrador de la plataforma activo",
+            MENSAJE_SIN_PERMISOS,
+            {"empresa_id": 19, "administrador_id": 125},
+        ),
+        404: _error(
+            "La empresa no existe o el representante no tiene una cuenta registrada",
+            "La empresa no existe",
+            {"empresa_id": 99},
+        ),
+        409: _error(
+            "La empresa no está READY_FOR_REVIEW",
+            "La empresa no se encuentra lista para revisión",
+            {"empresa_id": 19, "estado": "PENDING_APPROVAL"},
+        ),
+        422: _error(
+            "Se intenta aprobar sin los tres documentos legales (RN-08)",
+            MENSAJE_DOCUMENTOS_INCOMPLETOS,
+            {"empresa_id": 19, "documentos_faltantes": ["permiso_sanitario"]},
+        ),
+        503: _error(
+            "El correo de notificación no se pudo enviar (API-E03); la decisión no se guarda",
+            "No fue posible enviar el correo en este momento",
+            {},
+        ),
+    },
+    summary="Aprobar o rechazar la solicitud de registro de una empresa",
+    description=(
+        "El administrador de la plataforma aprueba o rechaza una empresa READY_FOR_REVIEW. "
+        "Para aprobar, la empresa debe tener RUT, cámara de comercio y permiso sanitario "
+        "(RN-08); al aprobar se asigna el rol administrador_empresa al representante (API-I15) "
+        "y la empresa puede publicar (RN-07). Para rechazar las observaciones son "
+        "obligatorias. El resultado se notifica al representante por correo (API-E03). El "
+        "administrador_id llega en el body mientras las rutas no validen el token."
+    ),
+)
+def cambiar_estado_empresa(empresa_id: int, datos: CambioEstadoEmpresa):
+    try:
+        resultado = servicio.cambiar_estado(empresa_id, datos)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    aprobada = resultado.estado == EstadoEmpresa.APPROVED
+    mensaje = "Empresa aprobada correctamente" if aprobada else "Empresa rechazada correctamente"
+    return RespuestaApi(message=mensaje, data=resultado)
 
 
 RESPUESTAS_EDITAR_EMPRESA = {
@@ -171,7 +310,7 @@ def editar_empresa(
 
 @router.put(
     "/empresas/{empresa_id}/politica-cancelacion",
-    tags=["Empresas (HU-11)"],
+    tags=["Empresas (HU-19)"],
     response_model=RespuestaApi[PoliticaCancelacionResponse],
     responses=RESPUESTAS_ERROR,
     summary="Configurar la política de cancelación de la empresa",
@@ -186,5 +325,32 @@ def configurar_politica_cancelacion(empresa_id: int, datos: PoliticaCancelacionU
         politica = servicio.configurar_politica_cancelacion(empresa_id, datos)
     except ErrorDominio as error:
         raise a_http(error) from error
-
     return RespuestaApi(message="Política de cancelación guardada", data=politica)
+
+
+@router.get(
+    "/empresas/{empresa_id}/perfil-publico",
+    tags=["Empresas (HU-15)"],
+    response_model=RespuestaApi[PerfilPublicoEmpresaResponse],
+    responses={
+        404: _error(
+            "La empresa no existe o no está aprobada (RN-07)",
+            MENSAJE_EMPRESA_NO_DISPONIBLE,
+            {"empresa_id": 20},
+        ),
+        503: RESPUESTAS_ERROR[503],
+    },
+    summary="Consultar el perfil público de una empresa",
+    description=(
+        "Perfil público de una empresa aprobada (RN-07), sin sesión iniciada: razón social, "
+        "descripción, logo, solo sus sedes activas (RN-14) y la calificación promedio de las "
+        "reseñas visibles de esas sedes (API-I16). Si todavía no tiene reseñas, la calificación "
+        "sale en null. Una empresa pendiente, rechazada o inexistente responde 404."
+    ),
+)
+def consultar_perfil_publico(empresa_id: int):
+    try:
+        perfil = sedes.obtener_perfil_publico_empresa(empresa_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Consulta de perfil exitosa", data=perfil)

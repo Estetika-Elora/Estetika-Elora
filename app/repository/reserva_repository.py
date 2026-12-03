@@ -1,8 +1,9 @@
 """Repositorio de reservas en memoria (lista de diccionarios).
 
 Cada reserva es {"reserva_id", "usuario_id", "sede_id", "servicio_id", "fecha", "hora",
-"estado", "creada_en"} y, al cerrarse (HU-40), "cerrada_en". Los identificadores empiezan
-en 1050 para coincidir con los casos de prueba de la HU-37.
+"estado", "creada_en"} y, al cerrarse (HU-40), "cerrada_en"; al cancelarse (HU-39),
+"cancelada_en". Los identificadores empiezan en 1050 para coincidir con los casos de prueba
+de la HU-37.
 """
 
 import copy
@@ -18,18 +19,21 @@ class ReservaRepository:
         self._siguiente_id = id_inicial
         self._candado = threading.Lock()
 
+    def _horario_ocupado(self, sede_id: int, servicio_id: int, fecha: date, hora: str) -> bool:
+        return any(
+            r["sede_id"] == sede_id
+            and r["servicio_id"] == servicio_id
+            and r["fecha"] == fecha
+            and r["hora"] == hora
+            and r["estado"] == EstadoReserva.CONFIRMED
+            for r in self._reservas
+        )
+
     def crear(self, datos: dict) -> dict | None:
         """Guarda la reserva. Devuelve None si ese horario ya tiene una reserva confirmada
         para la misma sede y servicio (RN-21, como un índice único)."""
         with self._candado:
-            if any(
-                r["sede_id"] == datos["sede_id"]
-                and r["servicio_id"] == datos["servicio_id"]
-                and r["fecha"] == datos["fecha"]
-                and r["hora"] == datos["hora"]
-                and r["estado"] == EstadoReserva.CONFIRMED
-                for r in self._reservas
-            ):
+            if self._horario_ocupado(datos["sede_id"], datos["servicio_id"], datos["fecha"], datos["hora"]):
                 return None
             reserva = {"reserva_id": self._siguiente_id, **datos}
             self._reservas.append(reserva)
@@ -54,6 +58,33 @@ class ReservaRepository:
                     return copy.deepcopy(reserva)
         return None
 
+    def cancelar(self, reserva_id: int, cancelada_en: datetime) -> dict | None:
+        """Cancela la reserva solo si sigue CONFIRMED; así su horario queda libre."""
+        with self._candado:
+            for reserva in self._reservas:
+                if reserva["reserva_id"] == reserva_id:
+                    if reserva["estado"] != EstadoReserva.CONFIRMED:
+                        return None
+                    reserva.update({"estado": EstadoReserva.CANCELLED, "cancelada_en": cancelada_en})
+                    return copy.deepcopy(reserva)
+        return None
+
+    def reprogramar(self, reserva_id: int, fecha: date, hora: str) -> dict | None:
+        """Mueve la reserva si sigue CONFIRMED y el horario nuevo está libre (RN-21).
+
+        Devuelve None si no se pudo, para que dos cambios al mismo tiempo no se pisen.
+        """
+        with self._candado:
+            for reserva in self._reservas:
+                if reserva["reserva_id"] == reserva_id:
+                    if reserva["estado"] != EstadoReserva.CONFIRMED or self._horario_ocupado(
+                        reserva["sede_id"], reserva["servicio_id"], fecha, hora
+                    ):
+                        return None
+                    reserva.update({"fecha": fecha, "hora": hora})
+                    return copy.deepcopy(reserva)
+        return None
+
     def listar_confirmadas(self, sede_id: int, servicio_id: int, fecha: date) -> list[dict]:
         return [
             copy.deepcopy(r)
@@ -69,10 +100,16 @@ class ReservaRepository:
         return [copy.deepcopy(r) for r in self._reservas if r["usuario_id"] == usuario_id]
 
     def contar_futuras_confirmadas(self, sede_id: int, ahora: datetime) -> int:
+        return self._contar_futuras(ahora, "sede_id", sede_id)
+
+    def contar_futuras_confirmadas_servicio(self, servicio_id: int, ahora: datetime) -> int:
+        return self._contar_futuras(ahora, "servicio_id", servicio_id)
+
+    def _contar_futuras(self, ahora: datetime, campo: str, valor: int) -> int:
         return sum(
             1
             for r in self._reservas
-            if r["sede_id"] == sede_id
+            if r[campo] == valor
             and r["estado"] == EstadoReserva.CONFIRMED
             and datetime.combine(r["fecha"], time.fromisoformat(r["hora"])) > ahora
         )
