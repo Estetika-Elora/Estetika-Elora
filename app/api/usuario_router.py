@@ -1,16 +1,40 @@
-"""Endpoints de usuarios (HU-01, HU-03). Solo llaman al servicio y convierten errores en HTTP."""
+"""Endpoints de usuarios (HU-01, HU-03, HU-04, HU-06, HU-07). Solo llaman al servicio y convierten errores en HTTP.
+
+La edición del perfil (HU-04) recibe multipart/form-data porque puede incluir la foto.
+El registro, la activación y la recuperación de contraseña son públicos. Editar el perfil exige
+el token del mismo usuario; los roles (HU-06) y el estado de las cuentas (HU-07), el token de un
+administrador de la plataforma.
+"""
 
 import os
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from pydantic import ValidationError
 
-from app.api.respuestas import RespuestaApi, RespuestaError, a_http
+from app.api.autenticacion import (
+    ERROR_401,
+    autorizacion,
+    error_403,
+    solo_administrador_plataforma,
+    usuario_actual,
+)
+from app.api.respuestas import RespuestaApi, RespuestaError, a_http, error_validacion
 from app.domain.errores import ErrorDominio
+from app.domain.imagen import TAMANO_MAXIMO_BYTES, ArchivoImagen
 from app.domain.usuario import (
+    MENSAJE_MOTIVO_OBLIGATORIO,
+    MENSAJE_SIN_PERMISOS,
     CambioContrasena,
+    CambioEstadoCuenta,
+    CambioRol,
     ContrasenaActualizadaResponse,
+    EstadoCuenta,
+    EstadoCuentaResponse,
+    PerfilResponse,
+    PerfilUpdate,
     RecuperacionResponse,
     ReenvioResponse,
+    RolResponse,
     SolicitudReenvio,
     SolicitudRecuperacion,
     UsuarioCreate,
@@ -19,11 +43,16 @@ from app.domain.usuario import (
 from app.repository.codigo_recuperacion_repository import codigo_recuperacion_repository
 from app.repository.token_verificacion_repository import token_verificacion_repository
 from app.repository.usuario_repository import usuario_repository
+from app.service.almacenamiento_service import crear_almacenamiento
 from app.service.correo_service import crear_servicio_correo
+from app.service.estado_cuenta_service import EstadoCuentaService
+from app.service.perfil_usuario_service import PerfilUsuarioService
+from app.service import seguridad_service
 from app.service.recuperacion_contrasena_service import (
     MENSAJE_CODIGO_INVALIDO,
     RecuperacionContrasenaService,
 )
+from app.service.rol_usuario_service import RolUsuarioService
 from app.service.usuario_service import UsuarioService
 
 router = APIRouter(prefix="/api/v1")
@@ -50,6 +79,20 @@ servicio_recuperacion = RecuperacionContrasenaService(
     usuario_repository,
     codigo_recuperacion_repository,
     correo,
+)
+
+servicio_perfil = PerfilUsuarioService(usuario_repository, crear_almacenamiento())
+
+servicio_estado = EstadoCuentaService(usuario_repository, correo)
+
+servicio_roles = RolUsuarioService(usuario_repository)
+servicio_roles.sembrar_administrador_plataforma(
+    os.getenv("ADMIN_PLATAFORMA_CORREO", "").strip() or "admin@estetikaelora.com",
+    os.getenv("ADMIN_PLATAFORMA_CONTRASENA", "").strip() or seguridad_service.generar_token(),
+)
+servicio_roles.sembrar_administrador_empresa(
+    os.getenv("ADMIN_EMPRESA_CORREO", "").strip() or "administracion@eloraspa.com",
+    os.getenv("ADMIN_EMPRESA_CONTRASENA", "").strip() or seguridad_service.generar_token(),
 )
 
 
@@ -215,3 +258,156 @@ def cambiar_contrasena(datos: CambioContrasena):
     except ErrorDominio as error:
         raise a_http(error) from error
     return RespuestaApi(message="Contraseña actualizada correctamente", data=resultado)
+
+
+def _leer_foto(archivo: UploadFile | None) -> ArchivoImagen | None:
+    """Pasa la foto subida a un objeto del dominio; lee como máximo 5 MB + 1 byte."""
+    if archivo is None or not archivo.filename:
+        return None
+    return ArchivoImagen(
+        nombre=archivo.filename,
+        tipo_contenido=archivo.content_type or "",
+        contenido=archivo.file.read(TAMANO_MAXIMO_BYTES + 1),
+    )
+
+
+@router.put(
+    "/usuarios/{usuario_id}/perfil",
+    tags=["Usuarios (HU-04)"],
+    response_model=RespuestaApi[PerfilResponse],
+    responses={
+        400: _error(
+            "Algún dato no es válido, se intentó cambiar el correo o no se envió ningún dato",
+            "El teléfono debe tener 10 dígitos",
+            {"telefono": "30098"},
+        ),
+        401: ERROR_401,
+        403: error_403(
+            "El token es de otro usuario o la cuenta está suspendida",
+            data={"usuario_id": 126},
+        ),
+        404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 130}),
+        503: _error(
+            "El almacenamiento de imágenes no está disponible (API-E05)",
+            "El almacenamiento de imágenes no está disponible",
+            {"usuario_id": 125},
+        ),
+    },
+    summary="Editar los datos del perfil de usuario",
+    description=(
+        "Edición parcial del perfil: solo se cambian los datos enviados (teléfono de 10 dígitos, "
+        "ciudad y foto). La foto (JPG, PNG o WEBP, máximo 5 MB) se guarda en el almacenamiento "
+        "(API-E05) y reemplaza a la anterior. El correo no se puede cambiar desde aquí: si se "
+        "envía uno distinto al actual se responde 400. Exige el token del mismo usuario: con "
+        "el token de otra cuenta responde 403."
+    ),
+)
+def editar_perfil(
+    usuario_id: int,
+    telefono: str | None = Form(None, description="10 dígitos", examples=["3009876543"]),
+    ciudad: str | None = Form(None, examples=["Bucaramanga"]),
+    correo: str | None = Form(None, description="No modificable: solo se compara con el actual"),
+    foto: UploadFile = File(None, description="Opcional: reemplaza la foto actual"),
+    usuario: dict = Depends(usuario_actual),
+):
+    try:
+        autorizacion.verificar_mismo_usuario(usuario, usuario_id)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    try:
+        datos = PerfilUpdate(telefono=telefono, ciudad=ciudad, correo=correo)
+    except ValidationError as error:
+        raise error_validacion(error.errors()) from error
+    try:
+        perfil = servicio_perfil.actualizar_perfil(usuario_id, datos, _leer_foto(foto))
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Perfil actualizado correctamente", data=perfil)
+
+
+@router.patch(
+    "/usuarios/{usuario_id}/estado",
+    tags=["Usuarios (HU-07)"],
+    response_model=RespuestaApi[EstadoCuentaResponse],
+    responses={
+        400: _error(
+            "Falta el motivo al suspender o la acción no es válida",
+            MENSAJE_MOTIVO_OBLIGATORIO,
+            {"usuario_id": 133},
+        ),
+        401: ERROR_401,
+        403: error_403("Quien llama no es un administrador de la plataforma activo"),
+        404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 133}),
+        409: _error(
+            "La cuenta ya está en el estado pedido o aún no ha sido activada",
+            "La cuenta ya se encuentra suspendida",
+            {"usuario_id": 133, "estado": "SUSPENDED"},
+        ),
+    },
+    summary="Suspender o reactivar una cuenta",
+    description=(
+        "El administrador de la plataforma suspende una cuenta ACTIVE (con motivo obligatorio, "
+        "RN-04) o reactiva una SUSPENDED. Una cuenta suspendida no puede iniciar sesión ni crear "
+        "reservas ni reseñar (403 en esas rutas). Al suspenderla se invalidan sus sesiones: "
+        "los tokens emitidos antes de la suspensión responden 401 aunque la cuenta se "
+        "reactive, y el titular debe iniciar sesión de nuevo. El cambio queda en la bitácora de "
+        "la cuenta y se avisa al titular por correo (API-E03); si el correo falla, el cambio se "
+        "mantiene y se responde notificado = false. Exige el token de un administrador de la "
+        "plataforma."
+    ),
+)
+def cambiar_estado_cuenta(
+    usuario_id: int, datos: CambioEstadoCuenta, administrador: dict = Depends(solo_administrador_plataforma)
+):
+    try:
+        resultado = servicio_estado.cambiar_estado(usuario_id, datos)
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    mensaje = (
+        "Cuenta suspendida correctamente"
+        if resultado.estado == EstadoCuenta.SUSPENDED
+        else "Cuenta reactivada correctamente"
+    )
+    return RespuestaApi(message=mensaje, data=resultado)
+
+
+@router.patch(
+    "/usuarios/{usuario_id}/rol",
+    tags=["Usuarios (HU-06)"],
+    response_model=RespuestaApi[RolResponse],
+    responses={
+        400: _error(
+            "El rol no es uno de los cuatro definidos",
+            "El rol no es válido. Use uno de: usuario, administrador_sede, administrador_empresa, administrador_plataforma",
+            {"rol": "superadmin"},
+        ),
+        401: ERROR_401,
+        403: _error(
+            "Quien hace el cambio no es un administrador de la plataforma activo",
+            MENSAJE_SIN_PERMISOS,
+            {"usuario_id": 125, "rol": "usuario"},
+        ),
+        404: _error("El usuario no existe", "El usuario no existe", {"usuario_id": 140}),
+        409: _error(
+            "El usuario ya tiene ese rol o el administrador intenta cambiar su propio rol",
+            "El usuario ya tiene el rol administrador_empresa",
+            {"usuario_id": 140, "rol": "administrador_empresa"},
+        ),
+    },
+    summary="Gestionar los roles y permisos de los usuarios",
+    description=(
+        "Asigna uno de los cuatro roles (usuario, administrador_sede, administrador_empresa, "
+        "administrador_plataforma). Solo un administrador de la plataforma con la cuenta activa "
+        "puede hacerlo: se identifica con su token y queda como modificado_por. Un administrador "
+        "no puede cambiar su propio rol. Cada cambio queda en la bitácora de auditoría de la "
+        "cuenta con quién lo hizo y cuándo. El rol administrador_sede se puede asignar, pero sus "
+        "funciones quedan fuera de alcance: las cubre el administrador de empresa. Para pruebas "
+        "existe el administrador de la plataforma con usuario_id 1."
+    ),
+)
+def cambiar_rol(usuario_id: int, datos: CambioRol, administrador: dict = Depends(solo_administrador_plataforma)):
+    try:
+        resultado = servicio_roles.cambiar_rol(usuario_id, datos, administrador["usuario_id"])
+    except ErrorDominio as error:
+        raise a_http(error) from error
+    return RespuestaApi(message="Rol actualizado correctamente", data=resultado)

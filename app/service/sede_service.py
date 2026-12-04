@@ -5,23 +5,38 @@
   Al guardarlo se regeneran los horarios disponibles de la sede (HU-23).
 - HU-20 · PRO-20: activar o desactivar la sede. No se desactiva si tiene reservas futuras
   confirmadas (RN-10); una sede inactiva no se puede reservar.
+- HU-29 · PRO-29: detalle público de una sede activa con su empresa, servicios activos,
+  política de cancelación (API-I02) y últimas reseñas visibles (API-I16). Mientras no exista
+  el módulo de reseñas, el detalle sale sin reseñas; ese módulo se conecta con
+  `registrar_proveedor_resenas`.
+- HU-15 · PRO-15: perfil público de una empresa aprobada con sus sedes activas y la
+  calificación promedio de las reseñas visibles de esas sedes (API-I16).
+- HU-49 · PRO-49: guarda en la sede la calificación promedio y el total de reseñas visibles
+  que calcula el módulo de reseñas, para la búsqueda y la consulta de calificación.
 """
 
 from typing import Callable
 
+from app.domain.empresa import PerfilPublicoEmpresaResponse, SedePublica
 from app.domain.errores import ConflictoEstado, DatosInvalidos, RecursoNoEncontrado
+from app.domain.resena import calcular_promedio
 from app.domain.estados import EstadoRegistro
 from app.domain.horario import HorarioResponse, HorarioUpdate, apertura_menor_que_cierre
 from app.domain.sede import (
     SedeCreate,
+    SedeDetalleResponse,
     SedeEstadoResponse,
     SedeEstadoUpdate,
     SedeResponse,
     SedeUpdate,
+    ServicioSede,
+    direccion_completa,
+    resumir_resenas,
 )
 from app.repository.sede_repository import SedeRepository
 from app.service.empresa_service import EmpresaService
 from app.service.mapas_service import Coordenadas, MapasService
+from app.service.servicio_service import ServicioService
 
 
 class SedeService:
@@ -30,10 +45,13 @@ class SedeService:
         repositorio: SedeRepository,
         empresa_service: EmpresaService,
         mapas_service: MapasService,
+        servicio_service: ServicioService | None = None,
     ) -> None:
         self._repositorio = repositorio
         self._empresas = empresa_service
         self._mapas = mapas_service
+        self._servicios = servicio_service
+        self._proveedor_resenas: Callable[[int], list[dict]] | None = None
         self._regenerador: Callable[[int], None] | None = None
         self._contador_reservas: Callable[[int], int] | None = None
 
@@ -127,10 +145,72 @@ class SedeService:
             raise RecursoNoEncontrado("La sede no existe o no está activa", {"sede_id": sede_id})
         return sede
 
+    def obtener_detalle(self, sede_id: int) -> SedeDetalleResponse:
+        """HU-29: reúne los datos de la sede, su empresa, servicios, política y reseñas."""
+        sede = self.verificar_activa(sede_id)
+        empresa = self._empresas.obtener(sede["empresa_id"])
+        politica = self._empresas.obtener_politica_cancelacion(sede["empresa_id"])
+        servicios = [] if self._servicios is None else self._servicios.listar_activos_de_sede(sede_id)
+        promedio, ultimas = resumir_resenas(self._resenas_de(sede_id))
+        return SedeDetalleResponse(
+            sede_id=sede_id,
+            nombre=sede["nombre"],
+            empresa=empresa["razon_social"],
+            direccion=direccion_completa(sede),
+            telefono=sede["telefono"],
+            servicios=[ServicioSede.model_validate(s) for s in servicios],
+            politica_cancelacion_horas=politica.horas_minimas_antelacion,
+            calificacion_promedio=promedio,
+            ultimas_resenas=ultimas,
+        )
+
+    def obtener_perfil_publico_empresa(self, empresa_id: int) -> PerfilPublicoEmpresaResponse:
+        """HU-15: datos públicos de la empresa, sus sedes activas y su calificación promedio."""
+        empresa = self._empresas.obtener_publica(empresa_id)
+        sedes = [
+            s
+            for s in self._repositorio.listar_por_empresa(empresa_id)
+            if s["estado"] == EstadoRegistro.ACTIVE
+        ]
+        resenas = [r for s in sedes for r in self._resenas_de(s["sede_id"])]
+        logo = empresa.get("logo")
+        return PerfilPublicoEmpresaResponse(
+            empresa_id=empresa_id,
+            razon_social=empresa["razon_social"],
+            descripcion=empresa.get("descripcion"),
+            logo_url=logo["url"] if logo else None,
+            calificacion_promedio=calcular_promedio(resenas),
+            sedes=[SedePublica(sede_id=s["sede_id"], nombre=s["nombre"], ciudad=s["ciudad"]) for s in sedes],
+        )
+
     def obtener_horario(self, sede_id: int) -> HorarioResponse:
         """API-I17: horario de atención de la sede; lista vacía si no está configurado."""
         sede = self._buscar(sede_id)
         return HorarioResponse(sede_id=sede_id, horario=sede.get("horario", []))
+
+    def obtener_sede(self, sede_id: int) -> dict:
+        """API-I17: datos de la sede para otros módulos (p. ej. su empresa, al cancelar una reserva)."""
+        return self._buscar(sede_id)
+
+    def listar_publicadas(self) -> list[dict]:
+        """RN-14: sedes activas de empresas aprobadas, las únicas que aparecen en la búsqueda.
+
+        Cada sede trae en `empresa` la razón social de su empresa.
+        """
+        return [
+            {**s, "empresa": self._empresas.obtener(s["empresa_id"])["razon_social"]}
+            for s in self._repositorio.listar()
+            if s["estado"] == EstadoRegistro.ACTIVE and self._empresas.esta_aprobada(s["empresa_id"])
+        ]
+
+    def calificacion_promedio(self, sede_id: int) -> float | None:
+        """HU-49: promedio guardado de las reseñas visibles de la sede (RN-35); None si no tiene."""
+        return self._buscar(sede_id).get("calificacion_promedio")
+
+    def guardar_calificacion(self, sede_id: int, promedio: float | None, total: int) -> None:
+        """HU-49: guarda el promedio y el total que recalcula el módulo de reseñas."""
+        self._buscar(sede_id)
+        self._repositorio.actualizar(sede_id, {"calificacion_promedio": promedio, "total_resenas": total})
 
     def obtener_nombre(self, sede_id: int) -> str:
         """Nombre de la sede para otros módulos (p. ej. la confirmación de una reserva)."""
@@ -151,6 +231,17 @@ class SedeService:
         depende de este servicio.
         """
         self._contador_reservas = contador
+
+    def registrar_proveedor_resenas(self, proveedor: Callable[[int], list[dict]]) -> None:
+        """Recibe la función de Calificaciones y Reseñas que lista las reseñas de una sede (API-I16).
+
+        Cada reseña es un dict con `calificacion`, `comentario`, `fecha` y `visible`. Se conecta
+        cuando exista ese módulo, igual que el contador de reservas.
+        """
+        self._proveedor_resenas = proveedor
+
+    def _resenas_de(self, sede_id: int) -> list[dict]:
+        return [] if self._proveedor_resenas is None else self._proveedor_resenas(sede_id)
 
     def _contar_reservas_futuras(self, sede_id: int) -> int:
         return 0 if self._contador_reservas is None else self._contador_reservas(sede_id)
